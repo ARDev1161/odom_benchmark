@@ -12,11 +12,12 @@ from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Imu,NavSatFix
 from tf2_msgs.msg import TFMessage
 import rosbag2_py
+from x500_route_metrics import evaluate
 TOPICS={"/clock":(Clock,"rosgraph_msgs/msg/Clock"),"/x500/imu":(Imu,"sensor_msgs/msg/Imu"),"/x500/gps":(NavSatFix,"sensor_msgs/msg/NavSatFix")}
 def ns(t):return t.sec*10**9+t.nanosec
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--output",type=Path,required=True);a=p.parse_args();out=a.output
-    writer=rosbag2_py.SequentialWriter();writer.open(rosbag2_py.StorageOptions(uri=str(out/"sensors"),storage_id="mcap"),rosbag2_py.ConverterOptions("cdr","cdr"))
+    p=argparse.ArgumentParser();p.add_argument("--output",type=Path,required=True);p.add_argument("--route-mode",action="store_true");a=p.parse_args();out=a.output
+    writer=rosbag2_py.SequentialWriter();writer.open(rosbag2_py.StorageOptions(uri=str(out/"sensors"),storage_id="mcap",storage_preset_profile="zstd_fast" if a.route_mode else ""),rosbag2_py.ConverterOptions("cdr","cdr"))
     rclpy.init();node=rclpy.create_node("x500_capture")
     counts={k:0 for k in TOPICS};frames={};last={};truth=[];subs=[]
     for i,(name,(_,kind)) in enumerate(TOPICS.items(),1):
@@ -37,7 +38,7 @@ def main():
     subs.append(node.create_subscription(TFMessage,"/benchmark/truth",on_truth,qos_profile_sensor_data))
     ready=False;start=time.monotonic();flight={}
     try:
-        while time.monotonic()-start<400:
+        while time.monotonic()-start<(1800 if a.route_mode else 400):
             rclpy.spin_once(node,timeout_sec=.05)
             if not ready and min(counts.values())>=5 and len(truth)>=5:
                 (out/"flight-ready").touch();ready=True
@@ -51,6 +52,11 @@ def main():
     height=max(z)-min(z) if z else 0
     report={"flight":flight,"counts":counts,"frames":{k:sorted(v) for k,v in frames.items()},"truth_samples":len(truth),"altitude_span_m":height,"max_horizontal_displacement_m":horizontal}
     report["pass"]=bool(flight.get("success")) and height>1.0 and horizontal>1.0 and len(truth)>50 and min(counts.values())>20
+    if a.route_mode:
+        result=evaluate(truth,flight) if report["pass"] else dict(pass_route=False,reason="flight failed")
+        report["route_metrics"]=result
+        report["pass"]=report["pass"] and result["pass_route"]
+        (out/"route-metrics.json").write_text(json.dumps(result,indent=2)+"\n")
     report["file_sha256"]={}
     for f in sorted(out.rglob("*")):
         if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml"):

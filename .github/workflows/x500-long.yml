@@ -1,0 +1,74 @@
+name: M11 X500 long routes
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/fly_x500.py'
+      - 'benchmark/run_x500.sh'
+      - 'benchmark/record_x500.py'
+      - 'benchmark/x500_route_metrics.py'
+      - '.github/workflows/x500-long.yml'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: All twelve shared routes
+        type: boolean
+        default: true
+      seed:
+        type: number
+        default: 0
+permissions:
+  contents: read
+jobs:
+  x500-long:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        route: ${{ fromJSON(inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: PX4/PX4-Autopilot
+          ref: 6ea3539157ca358c70a515878b77077af7d4611d
+          path: upstream/px4
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install pinned SITL prerequisites and ROS Gazebo Harmonic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-gz-transport-vendor libgl1-mesa-dri libegl-mesa0 python3-venv
+          bash upstream/px4/Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools
+          python3 -m venv .mavsdk
+          .mavsdk/bin/pip install mavsdk==3.10.2
+      - name: Build actual PX4 SITL with Gazebo bridge
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export GZ_DISTRO=harmonic
+          cd upstream/px4
+          git describe --tags --match 'v[0-9]*'
+          git submodule foreach --recursive 'git fetch --tags origin'
+          mkdir -p ../../x500-output
+          make -j2 px4_sitl_default 2>&1 | tee ../../x500-output/build.log
+          test -f build/px4_sitl_default/rootfs/gz_env.sh
+          test -x build/px4_sitl_default/bin/px4
+      - name: Actual X500 takeoff, shared long route and landing
+        env:
+          ROUTE: ${{ matrix.route }}
+          SEED: ${{ inputs.seed || 0 }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_x500.sh upstream/px4 x500-output .mavsdk "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
+          cat x500-output/route-metrics.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-long-${{ strategy.job-index }}
+          path: x500-output/
