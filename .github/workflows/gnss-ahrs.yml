@@ -1,0 +1,66 @@
+name: M11 GNSS and AHRS actual sensor probes
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/*gnss*'
+      - 'benchmark/ahrs_probe.py'
+      - 'replay/gnss_probe.cpp'
+      - '.github/workflows/gnss-ahrs.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-sensor:
+    strategy:
+      fail-fast: false
+      matrix:
+        item:
+          - {robot: jackal, run: 46451171569, artifact: clearpath-jackal}
+          - {robot: x500, run: 46486953079, artifact: x500-pilot}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.run }}
+          name: ${{ matrix.item.artifact }}
+          path: recording
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Extract physical sources and build actual processor
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/export_gnss_ahrs.py --root recording --robot "$ROBOT" --output probe
+          cmake -S replay -B build-gnss -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-gnss --target gnss_probe -j2
+      - name: Process real fix and raw inertial data, then evaluate
+        run: |
+          build-gnss/gnss_probe probe/fix.txt probe/gnss.jsonl
+          python3 benchmark/ahrs_probe.py --imu probe/imu.jsonl --output probe/ahrs.jsonl
+          python3 benchmark/evaluate_gnss_ahrs.py --root probe --truth recording/truth.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gnss-ahrs-${{ matrix.item.robot }}
+          path: probe/
