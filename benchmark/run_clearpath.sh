@@ -33,6 +33,7 @@ ET.SubElement(root.getroot().find("world"),"plugin",filename="gz-sim-magnetomete
 root.write(p,encoding="utf-8",xml_declaration=True)
 PY
 export LIBGL_ALWAYS_SOFTWARE=1
+export LP_NUM_THREADS=2
 export ROS_DOMAIN_ID=86
 export GZ_PARTITION="m11_${robot}_${world}"
 export GZ_SIM_RESOURCE_PATH="$(echo "$AMENT_PREFIX_PATH" | sed 's@:@/share:@g')/share:${GZ_SIM_RESOURCE_PATH:-}"
@@ -48,7 +49,7 @@ setsid ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[g
 pids+=("$!")
 setsid ros2 launch clearpath_gz robot_spawn.launch.py "setup_path:=$out/setup/" "world:=$world" rviz:=false use_sim_time:=true generate:=false z:=0.15 >"$out/spawn.log" 2>&1 &
 pids+=("$!")
-if ! python3 benchmark/record_clearpath.py --robot "$robot" --output "$out"; then
+if ! python3 benchmark/wait_clearpath_controllers.py --namespace "$ns" | tee "$out/controller-gate.log" || ! python3 benchmark/record_clearpath.py --robot "$robot" --output "$out"; then
   gz topic -l > "$out/gz-topics.txt" || true
   timeout 8 gz topic -e -n 1 -t "/model/$ns/robot/pose" > "$out/model-pose-sample.txt" 2>&1 || true
   tail -n 70 "$out/spawn.log" || true

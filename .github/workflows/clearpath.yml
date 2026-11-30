@@ -5,6 +5,7 @@ on:
     paths:
       - 'robots/clearpath/**'
       - 'benchmark/record_clearpath.py'
+      - 'benchmark/wait_clearpath_controllers.py'
       - 'benchmark/run_clearpath.sh'
       - '.github/workflows/clearpath.yml'
       - 'benchmark/worlds.py'
@@ -13,6 +14,7 @@ on:
     paths:
       - 'robots/clearpath/**'
       - 'benchmark/record_clearpath.py'
+      - 'benchmark/wait_clearpath_controllers.py'
       - 'benchmark/run_clearpath.sh'
       - '.github/workflows/clearpath.yml'
       - 'benchmark/worlds.py'
