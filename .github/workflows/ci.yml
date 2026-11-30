@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p probe-output
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update 2>&1 | tee probe-output/apt-update.log
-          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosgraph-msgs ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0 mesa-utils 2>&1 | tee probe-output/apt-install.log
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-nav-msgs ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosgraph-msgs ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0 mesa-utils 2>&1 | tee probe-output/apt-install.log
       - name: Verify actual simulated sensor streams
         run: |
           source /opt/ros/jazzy/setup.bash
@@ -47,12 +47,27 @@ jobs:
           ref: 45633014a14e8f438495b532a723e4ad45cbbd31
           path: upstream/turtlebot3
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Build separate GPL RF2O survey process
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
       - name: Actual TurtleBot3 recording on all four maps
         run: |
           source /opt/ros/jazzy/setup.bash
           for world in calibration_arena warehouse office outdoor_course; do
             bash benchmark/run_tb3.sh "$world" upstream/turtlebot3 "probe-output/turtlebot3/$world" 0
             python3 benchmark/export_inputs.py --bag "probe-output/turtlebot3/$world/sensors" --output "probe-output/turtlebot3/$world/raw.csv"
+            d="probe-output/turtlebot3/$world"
+            python3 benchmark/export_scans.py --bag "$d/sensors" --output "$d/scans.txt"
+            build-rf2o/rf2o_pair_survey "$d/scans.txt" "$d/rf2o-pairs.csv" > "$d/rf2o.log" 2>&1
+            python3 benchmark/rf2o_metrics.py --truth "$d/truth.jsonl" --pairs "$d/rf2o-pairs.csv" --output "$d/rf2o-metrics.json"
           done
           python3 benchmark/summarize_recordings.py --root probe-output/turtlebot3 --output probe-output/turtlebot3-summary.json
       - uses: actions/upload-artifact@v4

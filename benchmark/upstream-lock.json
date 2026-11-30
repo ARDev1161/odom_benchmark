@@ -1,0 +1,18 @@
+{
+  "turtlebot3": {
+    "repository": "ROBOTIS-GIT/turtlebot3_simulations",
+    "revision": "45633014a14e8f438495b532a723e4ad45cbbd31",
+    "status": "actual_recording_pass"
+  },
+  "clearpath": {
+    "simulator": "7a3e5d38dcc37b83dab1de0d986501234d669f78",
+    "common": "67927098fbb366c82f9b0289618e53df27f3a3a3",
+    "config": "5b861f8e5b8d9f12ffcc795f79a7e74f348b9e97",
+    "status": "pins_selected_not_built"
+  },
+  "x500": {
+    "models_repository": "PX4/PX4-gazebo-models",
+    "revision": "e5997f455e33ec071c7c677fc59a65781de496a4",
+    "status": "model_pin_selected_SITL_pending"
+  }
+}
