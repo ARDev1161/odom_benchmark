@@ -29,6 +29,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--seconds",type=float,default=10)
+    p.add_argument("--seed",type=int,default=0)
     a=p.parse_args()
     if not 5<=a.seconds<=60:raise ValueError("duration 5..60 seconds")
     a.output.mkdir(parents=True,exist_ok=True)
@@ -39,7 +40,7 @@ def main():
         writer.create_topic(rosbag2_py.TopicMetadata(id=i+1,name=name,type=kind,serialization_format="cdr"))
     rclpy.init();node=rclpy.create_node("benchmark_capture")
     pub=node.create_publisher(Twist,"/cmd_vel",10)
-    counts={k:0 for k in TOPICS};spans={};truth=[];joints={}
+    counts={k:0 for k in TOPICS};spans={};truth=[];joints={};frames={};joint_velocity_samples=0
     state={"now":None,"start":None,"done":False}
     def on_msg(name,msg):
         if name=="/clock":
@@ -50,7 +51,10 @@ def main():
         counts[name]+=1
         span=spans.setdefault(name,[stamp,stamp]);span[0]=min(span[0],stamp);span[1]=max(span[1],stamp)
         writer.write(name,serialize_message(msg),stamp)
+        if name!="/clock":frames.setdefault(name,set()).add(msg.header.frame_id)
         if name=="/joint_states":
+            nonlocal joint_velocity_samples
+            if len(msg.velocity)==len(msg.name) and all(math.isfinite(v) for v in msg.velocity):joint_velocity_samples+=1
             for n,pos in zip(msg.name,msg.position):
                 if "wheel" in n and math.isfinite(pos):
                     j=joints.setdefault(n,[pos,pos]);j[1]=pos
@@ -87,11 +91,15 @@ def main():
         (a.output/"truth.jsonl").write_text("".join(json.dumps(t)+"\n" for t in truth))
         distance=math.dist(truth[0]["xyz"],truth[-1]["xyz"]) if len(truth)>1 else 0
         wheel_changed=sum(abs(j[1]-j[0])>.1 for j in joints.values())
-        report={"completed":state["done"],"counts":counts,
+        report={"completed":state["done"],"seed":a.seed,"counts":counts,
+                "frames":{k:sorted(v) for k,v in frames.items()},"joint_velocity_samples":joint_velocity_samples,
+                "motion_start_ns":state["start"],"motion_end_ns":state["now"],
                 "sensor_span_s":{k:(v[1]-v[0])/1e9 for k,v in spans.items()},
                 "truth_samples":len(truth),"displacement_m":distance,
                 "wheel_joints_changed":wheel_changed,"wall_s":time.monotonic()-start_wall}
         report["pass"]=state["done"] and len(truth)>=20 and distance>.25 and wheel_changed>=2 and all(v>=5 for v in counts.values())
+        import hashlib
+        report["file_sha256"]={str(f.relative_to(a.output)):hashlib.file_digest(f.open("rb"),"sha256").hexdigest() for f in sorted(a.output.rglob("*")) if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml")}
         (a.output/"recording.json").write_text(json.dumps(report,indent=2)+"\n")
         print(json.dumps(report),flush=True)
     if not report["pass"]:raise RuntimeError("actual moving sensor recording incomplete")

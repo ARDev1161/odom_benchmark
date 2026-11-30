@@ -47,12 +47,62 @@ jobs:
           ref: 45633014a14e8f438495b532a723e4ad45cbbd31
           path: upstream/turtlebot3
           persist-credentials: false
-      - name: First actual TurtleBot3 recording
+      - name: Actual TurtleBot3 recording on all four maps
         run: |
           source /opt/ros/jazzy/setup.bash
-          bash benchmark/run_tb3.sh calibration_arena upstream/turtlebot3 probe-output/turtlebot3
+          for world in calibration_arena warehouse office outdoor_course; do
+            bash benchmark/run_tb3.sh "$world" upstream/turtlebot3 "probe-output/turtlebot3/$world" 0
+            python3 benchmark/export_inputs.py --bag "probe-output/turtlebot3/$world/sensors" --output "probe-output/turtlebot3/$world/raw.csv"
+          done
+          python3 benchmark/summarize_recordings.py --root probe-output/turtlebot3 --output probe-output/turtlebot3-summary.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: headless-probe
           path: probe-output/
+  core-replay:
+    needs: sensor-probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: headless-probe
+          path: data
+      - name: Build pinned real libodom
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target replay -j2
+      - name: Actual wheel/IMU ablation in EKF and UKF
+        run: |
+          mkdir -p replay-output
+          for world in calibration_arena warehouse office outdoor_course; do
+            for backend in mherb.ekf mherb.ukf; do
+              for mask in all wheel imu none; do
+                prefix="replay-output/${world}_${backend}_${mask}"
+                build-replay/replay "data/turtlebot3/$world/raw.csv" "$mask" "$backend" "$prefix.jsonl" | tee "$prefix.summary.json"
+                python3 benchmark/evaluator.py --truth "data/turtlebot3/$world/truth.jsonl" --estimates "$prefix.jsonl" --output "$prefix.metrics.json"
+              done
+            done
+          done
+          echo REAL_TURTLEBOT3_PARTIAL_SOURCE_ABLATION_PASS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-replay-results
+          path: replay-output/
