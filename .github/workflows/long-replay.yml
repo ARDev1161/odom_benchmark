@@ -6,15 +6,39 @@ on:
       - 'replay/**'
       - 'benchmark/long_metrics.py'
       - 'benchmark/test_long_metrics.py'
+      - 'benchmark/verify_long_record.py'
+      - 'benchmark/aggregate_long.py'
+      - '.github/workflows/long-replay.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'replay/**'
+      - 'benchmark/long_metrics.py'
+      - 'benchmark/verify_long_record.py'
+      - 'benchmark/aggregate_long.py'
       - '.github/workflows/long-replay.yml'
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed full route recording run ID
+        type: string
+        default: '46460840755'
+      seed:
+        description: Seed of recordings
+        type: number
+        default: 0
 permissions:
   contents: read
   actions: read
 jobs:
   long-replay:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        item: ${{ fromJSON(github.event_name == 'pull_request' && '[{"route":"calibration_arena/cross_loop","idx":0}]' || '[{"route":"calibration_arena/perimeter","idx":0},{"route":"calibration_arena/cross_loop","idx":1},{"route":"calibration_arena/asymmetric","idx":2},{"route":"warehouse/aisle_loop","idx":3},{"route":"warehouse/serpentine","idx":4},{"route":"warehouse/cross_aisles","idx":5},{"route":"office/rooms","idx":6},{"route":"office/lower_loop","idx":7},{"route":"office/upper_loop","idx":8},{"route":"outdoor_course/open_loop","idx":9},{"route":"outdoor_course/terrain_loop","idx":10},{"route":"outdoor_course/cross_course","idx":11}]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -29,29 +53,40 @@ jobs:
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
           path: upstream/kalman
           persist-credentials: false
+      - name: Wait for source run completion (full replay only)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || '46460840755' }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          for i in {1..100}; do
+            read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.status,.conclusion // "pending"] | @tsv')
+            if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; exit; fi
+            sleep 15
+          done
+          exit 1
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46437529633
-          name: nav2-route-0
+          run-id: ${{ github.event_name == 'pull_request' && '46437529633' || inputs.run_id || '46460840755' }}
+          name: nav2-route-${{ matrix.item.idx }}
           path: recording
       - uses: ros-tooling/setup-ros@v0.7
         with:
           required-ros-distributions: jazzy
       - name: Verify and normalize actual long recording
+        env:
+          ROUTE: ${{ matrix.item.route }}
+          SEED: ${{ inputs.seed || 0 }}
         run: |
           sudo apt-get update
           sudo apt-get install -y libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
           source /opt/ros/jazzy/setup.bash
-          python3 - <<'PY'
-          import json,hashlib,pathlib
-          root=pathlib.Path("recording")
-          r=json.loads((root/"recording.json").read_text())
-          assert r["pass"] and r["route_mode"] and r["travel_m"]>60
-          assert r["file_sha256"]["sensors/sensors_0.mcap"]=="7f4e425463e2ff66233144f2d1099a1ec0c0275813e0ddfc831165915a3ed31a"
-          for p,h in r["file_sha256"].items():
-              with (root/p).open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==h
-          PY
+          mkdir -p results
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--expected-mcap 7f4e425463e2ff66233144f2d1099a1ec0c0275813e0ddfc831165915a3ed31a); fi
+          python3 benchmark/verify_long_record.py --root recording --route "$ROUTE" --seed "$SEED" --output results/dataset.json "${args[@]}"
           python3 benchmark/export_inputs.py --bag recording/sensors --output recording/raw.csv
           python3 -m unittest discover -s benchmark -p 'test_long_metrics.py' -v
       - name: Build real libodom
@@ -76,5 +111,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: long-route-replay
+          name: long-route-replay-${{ matrix.item.idx }}
           path: results/
+  aggregate:
+    needs: long-replay
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: long-route-replay-*
+          path: collected
+      - run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then args+=(--full); fi
+          python3 benchmark/aggregate_long.py --root collected --output summary "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-route-comparison
+          path: summary/

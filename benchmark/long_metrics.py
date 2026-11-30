@@ -55,7 +55,13 @@ def long_metrics(truth,estimates,*,origin_stamp_ns=None):
         rpe[str(horizon_s)]={"eligible":eligible,"matched_valid":len(pos),
             "coverage":len(pos)/eligible if eligible else None,"translation_rmse_m":rmse(pos),"yaw_rmse_rad":rmse(ang)}
     result["rpe_by_horizon_s"]=rpe
-    end=estimates[-1];reference=interpolate(truth,times,end["stamp_ns"],100_000_000)
+    # A bag may end with a clock tick a few ms after the final truth message.
+    # Choose latest common timestamp, never extrapolate or skip an invalid estimate.
+    j=bisect.bisect_right(ts,times[-1])-1
+    end=estimates[j] if j>=0 and max(ts[-1],times[-1])-ts[j]<=100_000_000 else {"valid":False,"stamp_ns":None}
+    reference=interpolate(truth,times,end["stamp_ns"],100_000_000) if end["stamp_ns"] is not None else None
+    result["endpoint_stamp_ns"]=end["stamp_ns"] if reference is not None else None
+    result["endpoint_tail_gap_ns"]=max(ts[-1],times[-1])-end["stamp_ns"] if reference is not None else None
     result["endpoint_error_m"]=math.dist(end["xyz"][:2],reference["xyz"][:2]) if end["valid"] and reference else None
     result["endpoint_yaw_error_rad"]=abs(wrap(yaw(end["quat_xyzw"])-yaw(reference["quat_xyzw"]))) if end["valid"] and reference else None
     result["truth_travel_m"]=sum(math.dist(a["xyz"][:2],b["xyz"][:2]) for a,b in zip(truth,truth[1:]))

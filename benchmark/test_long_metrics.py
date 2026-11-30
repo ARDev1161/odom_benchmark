@@ -13,6 +13,12 @@ class LongMetricsTests(unittest.TestCase):
         est=[dict(r,valid=i!=10) for i,r in enumerate(tr)]
         r=long_metrics(tr,est)
         self.assertEqual(r["rpe_by_horizon_s"]["1"]["matched_valid"],0)
+    def test_endpoint_common_time(self):
+        tr=[row(i*100_000_000,i*.1) for i in range(21)]
+        est=tr+[row(2_020_000_000,2.02)]
+        r=long_metrics(tr,est);self.assertAlmostEqual(r["endpoint_error_m"],0);self.assertEqual(r["endpoint_tail_gap_ns"],20_000_000)
+        est[-2]=dict(est[-2],valid=False)
+        self.assertIsNone(long_metrics(tr,est)["endpoint_error_m"])
     def test_no_estimates_valid(self):
         tr=[row(i*100_000_000,i*.1) for i in range(21)]
         r=long_metrics(tr,[dict(r,valid=False) for r in tr])
