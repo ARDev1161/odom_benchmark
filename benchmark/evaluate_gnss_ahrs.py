@@ -1,0 +1,62 @@
+"""Evaluation only. GNSS errors are raw sensor-vs-base offsets, not calibration.
+AHRS uses a single initial relative orientation alignment, no fitted trajectory.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import numpy as np
+from evaluator import load,validate,interpolate,yaw
+from ahrs_probe import mul,conj,unit
+
+def enu(lat,lon,h):
+    a=6378137.;e2=.0066943799901413165
+    def ecef(lat,lon,h):
+        p,l=np.deg2rad([lat,lon]);s,c=np.sin(p),np.cos(p)
+        n=a/math.sqrt(1-e2*s*s)
+        return np.array([(n+h)*c*np.cos(l),(n+h)*c*np.sin(l),(n*(1-e2)+h)*s])
+    p,l=np.deg2rad([45.,20.]);s,c=np.sin(p),np.cos(p);sl,cl=np.sin(l),np.cos(l)
+    return np.array([[-sl,cl,0],[-s*cl,-s*sl,c],[c*cl,c*sl,s]])@(ecef(lat,lon,h)-ecef(45.,20.,100.))
+
+def rmse(v):
+    return np.sqrt(np.mean(np.asarray(v)**2,axis=0)).tolist() if len(v) else None
+
+def evaluate(root,truth):
+    validate(truth,True);times=[r["stamp_ns"] for r in truth]
+    def ref(t):return interpolate(truth,times,t,100_000_000)
+    raw=[];processed=[];att=[];p0=None;q0=None;initial_stamp=None
+    origin=None
+    for line in (root/"fix.txt").read_text().splitlines():
+        t,lat,lon,h,status,*_=line.split();p=ref(int(t))
+        if p is None or int(status)<0:continue
+        values=list(map(float,(lat,lon,h)))
+        if not all(math.isfinite(x) for x in values):continue
+        x=enu(*values);e=x-np.asarray(p["xyz"]);raw.append(e)
+        if origin is None:origin=e
+    for row in load(root/"gnss.jsonl"):
+        if row["kind"]!="observation":continue
+        p=ref(row["stamp_ns"])
+        if p is not None:processed.append(np.asarray(row["xy"])-p["xyz"][:2])
+    for row in load(root/"ahrs.jsonl"):
+        if not row["valid"]:continue
+        p=ref(row["stamp_ns"])
+        if p is None:continue
+        q=unit(np.asarray(row["quat_xyzw"])[[3,0,1,2]])
+        b=unit(np.asarray(p["quat_xyzw"])[[3,0,1,2]])
+        if q0 is None:q0=q;p0=b;initial_stamp=row["stamp_ns"]
+        qrel=mul(conj(q0),q);brel=mul(conj(p0),b)
+        error=mul(conj(brel),qrel)
+        angle=2*math.acos(min(1.,abs(error[0])))
+        yr=yaw(qrel[[1,2,3,0]])-yaw(brel[[1,2,3,0]])
+        att.append([angle,math.atan2(math.sin(yr),math.cos(yr))])
+    if len(raw)<5 or len(att)<5:raise ValueError("too few matched actual observations")
+    return dict(raw_gnss_matches=len(raw),raw_gnss_vs_base_rmse_xyz_m=rmse(raw),
+                raw_gnss_relative_displacement_rmse_xyz_m=rmse(np.asarray(raw)-origin),
+                core_gnss_matches=len(processed),core_gnss_vs_base_rmse_xy_m=rmse(processed),
+                ahrs_matches=len(att),ahrs_initial_stamp_ns=initial_stamp,
+                ahrs_relative_rmse_rotation_yaw_rad=rmse(att),
+                fusion_admitted=False,limitations=["antenna lever arm not removed","IMU mount assumed parallel for diagnostic comparison","relative AHRS yaw only","single pilot recording"])
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--root",type=Path,required=True);p.add_argument("--truth",type=Path,required=True);a=p.parse_args()
+    result=evaluate(a.root,load(a.truth));(a.root/"metrics.json").write_text(json.dumps(result,indent=2)+"\n")
+    print("GNSS_AHRS_EVALUATION",json.dumps(result),flush=True)
