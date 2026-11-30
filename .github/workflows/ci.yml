@@ -1,0 +1,58 @@
+name: M11 bootstrap
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m11-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  matrix-plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p 'test_*.py' -v
+      - run: python3 benchmark/matrix.py --seeds 5 --mode exhaustive --output plan-output/matrix.json
+      - run: python3 benchmark/worlds.py --output plan-output/worlds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experiment-plan
+          path: plan-output/
+  sensor-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install Gazebo and Mesa on native runner
+        run: |
+          mkdir -p probe-output
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update 2>&1 | tee probe-output/apt-update.log
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosgraph-msgs ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0 mesa-utils 2>&1 | tee probe-output/apt-install.log
+      - name: Verify actual simulated sensor streams
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/worlds.py --output plan-output/worlds
+          for world in plan-output/worlds/*.sdf; do gz sdf -k "$world"; done
+          bash benchmark/headless_probe.sh
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - name: First actual TurtleBot3 recording
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_tb3.sh calibration_arena upstream/turtlebot3 probe-output/turtlebot3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: headless-probe
+          path: probe-output/
