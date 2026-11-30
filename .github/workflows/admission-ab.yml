@@ -1,0 +1,84 @@
+name: M11 admission separation A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/admission/**'
+      - 'replay/admission_replay.cpp'
+      - 'benchmark/compare_admission.py'
+      - 'benchmark/planar_faults.py'
+      - '.github/workflows/admission-ab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: [0,1,2,3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/old
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 454b2dd76b66c59fc999f37a52bb4d3bfce4d6ed
+          path: upstream/new
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46494636972
+          name: actual-optical-flow-long-${{ matrix.index }}
+          path: recording
+      - name: Build exact baseline and patched core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          for version in old new; do
+            cmake -S replay/admission -B "build-$version" -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/$version" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+            cmake --build "build-$version" --parallel 2
+          done
+      - name: Paired replay of bias, outages and zero-mean noise
+        run: |
+          mkdir -p results
+          cp recording/route-result.json results/
+          sha256sum recording/raw.csv recording/truth.jsonl > results/inputs.sha256
+          for profile in nominal wheel_scale imu_bias flow_bias wheel_outage imu_outage flow_outage all_outage wheel_noise imu_noise flow_noise; do
+            python3 benchmark/planar_faults.py --input recording/raw.csv --output "results/$profile.csv" --profile "$profile" --seed 0
+            for backend in mherb.ekf mherb.ukf; do
+              d="results/$profile/$backend"
+              mkdir -p "$d"
+              for name in fixed gated old_adaptive new_adaptive; do
+                version=new; policy="$name"
+                if [[ "$name" == old_adaptive ]]; then version=old; policy=adaptive; fi
+                if [[ "$name" == new_adaptive ]]; then policy=adaptive; fi
+                "build-$version/admission_replay" "results/$profile.csv" all "$backend" "$d/$name.jsonl" "$policy" | tee "$d/$name.summary.txt"
+                python3 benchmark/evaluate_planar_faults.py --truth recording/truth.jsonl --estimates "$d/$name.jsonl" --fault "results/$profile.fault.json" --output "$d/$name.metrics.json"
+              done
+            done
+            rm "results/$profile.csv"
+          done
+          python3 benchmark/compare_admission.py --root results --truth recording/truth.jsonl
+          find results -name '*.jsonl' -exec gzip {} +
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admission-ab-${{ matrix.index }}
+          path: results/
