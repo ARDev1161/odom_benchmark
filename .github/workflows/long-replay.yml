@@ -1,0 +1,141 @@
+name: M11 actual long route replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/**'
+      - 'benchmark/long_metrics.py'
+      - 'benchmark/test_long_metrics.py'
+      - 'benchmark/verify_long_record.py'
+      - 'benchmark/aggregate_long.py'
+      - '.github/workflows/long-replay.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'replay/**'
+      - 'benchmark/long_metrics.py'
+      - 'benchmark/verify_long_record.py'
+      - 'benchmark/aggregate_long.py'
+      - '.github/workflows/long-replay.yml'
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Optional single completed full route run (blank uses verified indoor + outdoor runs)
+        type: string
+        default: ''
+      seed:
+        description: Seed of recordings
+        type: number
+        default: 0
+permissions:
+  contents: read
+  actions: read
+jobs:
+  long-replay:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        item: ${{ fromJSON(github.event_name == 'pull_request' && '[{"route":"calibration_arena/cross_loop","idx":0}]' || '[{"route":"calibration_arena/perimeter","idx":0},{"route":"calibration_arena/cross_loop","idx":1},{"route":"calibration_arena/asymmetric","idx":2},{"route":"warehouse/aisle_loop","idx":3},{"route":"warehouse/serpentine","idx":4},{"route":"warehouse/cross_aisles","idx":5},{"route":"office/rooms","idx":6},{"route":"office/lower_loop","idx":7},{"route":"office/upper_loop","idx":8},{"route":"outdoor_course/open_loop","idx":9},{"route":"outdoor_course/terrain_loop","idx":10},{"route":"outdoor_course/cross_course","idx":11}]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Select immutable recording
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.run_id }}
+          INDEX: ${{ matrix.item.idx }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            run=46437529633; index=0
+          elif [[ -n "$REQUESTED_RUN" ]]; then
+            run="$REQUESTED_RUN"; index="$INDEX"
+          elif (( INDEX < 9 )); then
+            run=46460840755; index="$INDEX"
+          else
+            run=46487218437; index=$((INDEX-9))
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]]
+          # Initial indoor run had three failed outdoor jobs; individual
+          # recording hashes and route success must be verified below.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)" == completed ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "index=$index" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          name: nav2-route-${{ steps.source.outputs.index }}
+          path: recording
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Verify and normalize actual long recording
+        env:
+          ROUTE: ${{ matrix.item.route }}
+          SEED: ${{ inputs.seed || 0 }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p results
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--expected-mcap 7f4e425463e2ff66233144f2d1099a1ec0c0275813e0ddfc831165915a3ed31a); fi
+          python3 benchmark/verify_long_record.py --root recording --route "$ROUTE" --seed "$SEED" --output results/dataset.json "${args[@]}"
+          python3 benchmark/export_inputs.py --bag recording/sensors --output recording/raw.csv
+          python3 -m unittest discover -s benchmark -p 'test_long_metrics.py' -v
+      - name: Build real libodom
+        run: |
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target replay -j2
+      - name: Compare strict and explicit modeled profiles on same data
+        run: |
+          mkdir -p results
+          for backend in mherb.ekf mherb.ukf; do
+            for mask in all wheel imu none; do
+              for profile in strict nonholonomic; do
+                prefix="results/${backend}_${mask}_${profile}"
+                args=()
+                if [[ "$profile" == nonholonomic ]]; then args+=(nonholonomic); fi
+                build-replay/replay recording/raw.csv "$mask" "$backend" "$prefix.jsonl" "${args[@]}" | tee "$prefix.summary.json"
+                python3 benchmark/long_metrics.py --truth recording/truth.jsonl --estimates "$prefix.jsonl" --output "$prefix.metrics.json"
+              done
+            done
+          done
+          echo ACTUAL_LONG_ROUTE_ABLATION_PASS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: long-route-replay-${{ matrix.item.idx }}
+          path: results/
+  aggregate:
+    needs: long-replay
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: long-route-replay-*
+          path: collected
+      - run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then args+=(--full); fi
+          python3 benchmark/aggregate_long.py --root collected --output summary "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-route-comparison
+          path: summary/
