@@ -8,7 +8,25 @@ on:
       - 'benchmark/nav2_route.py'
       - 'robots/nav2/**'
       - '.github/workflows/routes.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'benchmark/routes*'
+      - 'benchmark/nav2_route.py'
+      - 'benchmark/record_tb3.py'
+      - 'benchmark/run_tb3.sh'
+      - 'robots/nav2/**'
+      - '.github/workflows/routes.yml'
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run all twelve routes
+        type: boolean
+        default: true
+      seed:
+        description: Gazebo seed
+        type: number
+        default: 0
 permissions:
   contents: read
 jobs:
@@ -24,6 +42,11 @@ jobs:
           path: route-summary.json
   nav2-pilot:
     needs: geometry
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        route: ${{ fromJSON((github.event_name == 'push' || inputs.full) && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -42,13 +65,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0
       - name: Follow actual long route and record
+        env:
+          ROUTE: ${{ matrix.route }}
+          SEED: ${{ inputs.seed || 0 }}
         run: |
           source /opt/ros/jazzy/setup.bash
-          bash benchmark/run_tb3.sh calibration_arena upstream/turtlebot3 route-output 0 cross_loop
+          route="$ROUTE"
+          bash benchmark/run_tb3.sh "${route%/*}" upstream/turtlebot3 route-output "$SEED" "${route#*/}"
           cat route-output/route-result.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: nav2-route-pilot
+          name: nav2-route-${{ strategy.job-index }}
           path: route-output/
           compression-level: 0
