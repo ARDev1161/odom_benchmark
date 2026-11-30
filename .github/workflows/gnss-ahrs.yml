@@ -5,6 +5,7 @@ on:
     paths:
       - 'benchmark/*gnss*'
       - 'benchmark/ahrs_probe.py'
+      - 'benchmark/test_ahrs_probe.py'
       - 'replay/gnss_probe.cpp'
       - '.github/workflows/gnss-ahrs.yml'
   workflow_dispatch:
@@ -60,6 +61,7 @@ jobs:
           cmake --build build-gnss --target gnss_probe -j2
       - name: Process real fix and raw inertial data, then evaluate
         run: |
+          python3 -m unittest discover -s benchmark -p test_ahrs_probe.py -v
           build-gnss/gnss_probe probe/fix.txt probe/gnss.jsonl
           python3 benchmark/ahrs_probe.py --imu probe/imu.jsonl --output probe/ahrs.jsonl
           python3 benchmark/evaluate_gnss_ahrs.py --root probe --truth "$RECORDING_ROOT/truth.jsonl"

@@ -23,24 +23,40 @@ def tilt(a):
     if u@v<-.999:return np.array([0.,1.,0.,0.])
     return unit(np.r_[1+u@v,np.cross(u,v)])
 def run(rows):
-    q=None;last=None;prev=None;gap=False
+    # A missing interval cannot be repaired by accelerometer-only yaw.
+    # Start a new relative orientation epoch after stable gravity evidence.
+    # Never join epochs or claim continuous yaw across a gap.
+    q=None;last=None;prev=None;epoch=0;stable_since=None
+    acc_sum=np.zeros(3);acc_count=0
     for r in rows:
         t=r["stamp_ns"];a=np.array(r["accel"]);g=np.array(r["gyro"])
-        if not np.isfinite(a).all() or not np.isfinite(g).all() or (last is not None and t<=last):raise ValueError("IMU data")
+        if a.shape!=(3,) or g.shape!=(3,) or not np.isfinite(a).all() or not np.isfinite(g).all() or (last is not None and t<=last):raise ValueError("IMU data")
         norm=np.linalg.norm(a);usable=abs(norm-9.81)<.8
-        if q is None and usable:q=tilt(a)
-        elif q is not None and last is not None:
-            dt=(t-last)/1e9
-            if dt>.05:gap=True
-            if not gap:
-                omega=(g+prev)/2
-                if usable:
-                    expected=rotate(conj(q),np.array([0.,0.,1.]))
-                    omega+=1.0*np.cross(a/norm,expected)
-                q=step(q,omega,dt)
+        dt=(t-last)/1e9 if last is not None else 0.
+        gap=dt>.05
+        if gap:
+            q=None;stable_since=None;acc_sum.fill(0);acc_count=0
+        correction=False;reinitialized=False
+        if q is None:
+            # 200 ms of low angular motion and near-gravity acceleration.
+            # This is a heuristic, not proof of zero linear acceleration.
+            if usable and np.linalg.norm(g)<.3:
+                if stable_since is None:stable_since=t
+                acc_sum+=a;acc_count+=1
+                if t-stable_since>=200_000_000 and acc_count>=5:
+                    q=tilt(acc_sum/acc_count);epoch+=1;reinitialized=True
+            else:
+                stable_since=None;acc_sum.fill(0);acc_count=0
+        else:
+            omega=(g+prev)/2
+            if usable:
+                expected=rotate(conj(q),np.array([0.,0.,1.]))
+                omega+=1.0*np.cross(a/norm,expected);correction=True
+            q=step(q,omega,dt)
         last=t;prev=g
-        out=dict(stamp_ns=t,valid=q is not None and not gap,accel_norm=float(norm),
-                 tilt_correction=bool(usable),yaw_absolute=False,physical_source="imu")
+        out=dict(stamp_ns=t,valid=q is not None,accel_norm=float(norm),
+                 tilt_correction=correction,yaw_absolute=False,physical_source="imu",
+                 epoch=epoch,gap=gap,reinitialized=reinitialized)
         if out["valid"]:out["quat_xyzw"]=q[[1,2,3,0]].tolist()
         yield out
 if __name__=="__main__":
@@ -49,4 +65,4 @@ if __name__=="__main__":
     out=list(run(rows))
     if not out or not any(r["valid"] for r in out):raise ValueError("no valid AHRS")
     a.output.write_text("".join(json.dumps(r)+"\n" for r in out))
-    print("AHRS_RELATIVE",json.dumps(dict(samples=len(out),valid=sum(r["valid"] for r in out),tilt_corrections=sum(r["tilt_correction"] for r in out),yaw_absolute=False)),flush=True)
+    print("AHRS_RELATIVE",json.dumps(dict(samples=len(out),valid=sum(r["valid"] for r in out),tilt_corrections=sum(r["tilt_correction"] for r in out),yaw_absolute=False,epochs=sum(r["reinitialized"] for r in out),gaps=sum(r["gap"] for r in out),valid_fraction=sum(r["valid"] for r in out)/len(out))),flush=True)
