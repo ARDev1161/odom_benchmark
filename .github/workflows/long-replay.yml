@@ -1,0 +1,80 @@
+name: M11 actual long route replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/**'
+      - 'benchmark/long_metrics.py'
+      - 'benchmark/test_long_metrics.py'
+      - '.github/workflows/long-replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  long-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46437529633
+          name: nav2-route-0
+          path: recording
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Verify and normalize actual long recording
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+          source /opt/ros/jazzy/setup.bash
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          root=pathlib.Path("recording")
+          r=json.loads((root/"recording.json").read_text())
+          assert r["pass"] and r["route_mode"] and r["travel_m"]>60
+          assert r["file_sha256"]["sensors/sensors_0.mcap"]=="7f4e425463e2ff66233144f2d1099a1ec0c0275813e0ddfc831165915a3ed31a"
+          for p,h in r["file_sha256"].items():
+              with (root/p).open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==h
+          PY
+          python3 benchmark/export_inputs.py --bag recording/sensors --output recording/raw.csv
+          python3 -m unittest discover -s benchmark -p 'test_long_metrics.py' -v
+      - name: Build real libodom
+        run: |
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target replay -j2
+      - name: Compare strict and explicit modeled profiles on same data
+        run: |
+          mkdir -p results
+          for backend in mherb.ekf mherb.ukf; do
+            for mask in all wheel imu none; do
+              for profile in strict nonholonomic; do
+                prefix="results/${backend}_${mask}_${profile}"
+                args=()
+                if [[ "$profile" == nonholonomic ]]; then args+=(nonholonomic); fi
+                build-replay/replay recording/raw.csv "$mask" "$backend" "$prefix.jsonl" "${args[@]}" | tee "$prefix.summary.json"
+                python3 benchmark/long_metrics.py --truth recording/truth.jsonl --estimates "$prefix.jsonl" --output "$prefix.metrics.json"
+              done
+            done
+          done
+          echo ACTUAL_LONG_ROUTE_ABLATION_PASS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: long-route-replay
+          path: results/
