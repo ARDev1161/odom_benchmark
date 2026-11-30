@@ -1,0 +1,70 @@
+name: M11 actual planar fault replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/*planar_faults.py'
+      - 'replay/fault_replay.cpp'
+      - 'replay/fault/**'
+      - '.github/workflows/planar-faults.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  faults:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: [0,1,2,3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46494636972
+          name: actual-optical-flow-long-${{ matrix.index }}
+          path: recording
+      - name: Build pinned actual libodom
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/fault -B build-fault -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-fault --parallel 2
+      - name: Compare fixed noise, innovation gate and adaptive noise on same data
+        run: |
+          mkdir -p results
+          test -f recording/raw.csv
+          cp recording/route-result.json results/
+          for profile in nominal wheel_scale imu_bias flow_bias wheel_outage imu_outage flow_outage all_outage; do
+            python3 benchmark/planar_faults.py --input recording/raw.csv --output results/$profile.csv --profile "$profile"
+            for backend in mherb.ekf mherb.ukf; do
+              for policy in fixed gated adaptive; do
+                p="results/${profile}_${backend}_${policy}"
+                build-fault/fault_replay results/$profile.csv all "$backend" "$p.jsonl" "$policy" | tee "$p.summary.json"
+                python3 benchmark/evaluate_planar_faults.py --truth recording/truth.jsonl --estimates "$p.jsonl" --fault results/$profile.fault.json --output "$p.metrics.json"
+                gzip "$p.jsonl"
+              done
+            done
+            rm "results/$profile.csv"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: planar-faults-${{ matrix.index }}
+          path: results/
