@@ -54,6 +54,9 @@ async def fly(out,world,route,seed):
     else:raise RuntimeError("recorder not ready")
     armed=False;success=False;error=None;targets=[]
     try:
+        if route:
+            await drone.param.set_param_float("MPC_XY_VEL_MAX",1.0)
+            await drone.param.set_param_float("MPC_ACC_HOR_MAX",1.0)
         await drone.action.set_takeoff_altitude(1.5)
         await drone.action.arm();armed=True
         await drone.action.takeoff()
@@ -62,9 +65,6 @@ async def fly(out,world,route,seed):
         # Same XY waypoint list as ground robots, ENU -> NED. Stop at
         # each corner to avoid cutting through obstacles. No truth feedback.
         # Bound simulator speed and acceleration to a gentle nominal flight.
-        if route:
-            await drone.param.set_param_float("MPC_XY_VEL_MAX",1.0)
-            await drone.param.set_param_float("MPC_ACC_HOR_MAX",1.0)
         for east,north in (points[1:] if route else ((1.5,0.),(1.5,1.5),(0.,0.))):
             target=(origin.north_m+north,origin.east_m+east,origin.down_m-1.5)
             await drone.offboard.set_position_ned(PositionNedYaw(*target,0.))
