@@ -4,6 +4,7 @@ Discover only namespaced raw sensor topic types. Do not record platform odom,
 commands or filtered AHRS as independent observations. Truth separate.
 """
 import argparse
+import hashlib
 import json
 import math
 import time
@@ -36,6 +37,7 @@ def select(topics,namespace,robot):
 def main():
     p=argparse.ArgumentParser();p.add_argument("--robot",choices=["jackal","ridgeback"],required=True)
     p.add_argument("--output",type=Path,required=True);p.add_argument("--seconds",type=float,default=10.)
+    p.add_argument("--route-mode",action="store_true");p.add_argument("--seed",type=int,default=0)
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
     namespace="j100_0000" if a.robot=="jackal" else "r100_0000"
     model=namespace+"/robot"
@@ -69,19 +71,25 @@ def main():
     subs.append(node.create_subscription(TFMessage,"/benchmark/truth",on_truth,qos_profile_sensor_data))
     started=time.monotonic()
     try:
-        while time.monotonic()-started<180:
+        while time.monotonic()-started<(1800 if a.route_mode else 180):
             rclpy.spin_once(node,timeout_sec=.025)
             if selected is None:
                 selected=select(node.get_topic_names_and_types(),namespace,a.robot)
                 if selected is None:continue
                 writer=rosbag2_py.SequentialWriter()
-                writer.open(rosbag2_py.StorageOptions(uri=str(a.output/"sensors"),storage_id="mcap"),rosbag2_py.ConverterOptions("cdr","cdr"))
+                writer.open(rosbag2_py.StorageOptions(uri=str(a.output/"sensors"),storage_id="mcap",storage_preset_profile="zstd_fast" if a.route_mode else ""),rosbag2_py.ConverterOptions("cdr","cdr"))
                 writer.create_topic(rosbag2_py.TopicMetadata(id=1,name="/clock",type="rosgraph_msgs/msg/Clock",serialization_format="cdr"))
                 for i,(name,kind) in enumerate(sorted(selected.items()),2):
                     counts[name]=0;writer.create_topic(rosbag2_py.TopicMetadata(id=i,name=name,type=kind,serialization_format="cdr"))
                     subs.append(node.create_subscription(TYPES[kind],name,lambda m,n=name:sensor(n,m),qos_profile_sensor_data))
             if not state["clock"] or not truth or not counts or min(counts.values())<2 or pub.get_subscription_count()==0:continue
-            if state["start"] is None:state["start"]=state["clock"]
+            if state["start"] is None:
+                state["start"]=state["clock"]
+                if a.route_mode:(a.output/"route-ready").touch()
+            if a.route_mode:
+                result=a.output/"route-result.json"
+                if result.exists():end=json.loads(result.read_text())["success"];break
+                continue
             elapsed=(state["clock"]-state["start"])/NS
             cmd=TwistStamped();cmd.header.stamp.sec=state["clock"]//NS;cmd.header.stamp.nanosec=state["clock"]%NS
             if elapsed<a.seconds-1:
@@ -100,10 +108,18 @@ def main():
             dx=motion[-1]["xyz"][0]-motion[0]["xyz"][0];dy=motion[-1]["xyz"][1]-motion[0]["xyz"][1]
             distance=math.hypot(dx,dy)
         wheels=sum(abs(x[1]-x[0])>.1 for x in joints.values())
-        report={"robot":a.robot,"completed":end,"selected":selected,"counts":counts,"frames":{k:sorted(v) for k,v in frames.items()},
+        report={"robot":a.robot,"route_mode":a.route_mode,"seed":a.seed,"completed":end,"selected":selected,"counts":counts,"frames":{k:sorted(v) for k,v in frames.items()},
                 "truth_names":sorted(truth_names),"truth_samples":len(truth),"dx_m":dx,"dy_m":dy,"displacement_m":distance,
                 "wheel_joints_changed":wheels,"discovered_topics":topics,"wall_s":time.monotonic()-started}
         report["pass"]=end and len(motion)>20 and distance>.25 and wheels>=4 and bool(counts) and min(counts.values())>=5 and (a.robot!="ridgeback" or abs(dy)>.25)
+        traveled=sum(math.dist(x["xyz"][:2],y["xyz"][:2]) for x,y in zip(motion,motion[1:]))
+        report["travel_m"]=traveled
+        if a.route_mode:
+            report["pass"]=end and len(motion)>20 and traveled>35 and wheels>=4 and bool(counts) and min(counts.values())>=5
+        report["file_sha256"]={}
+        for f in sorted(a.output.rglob("*")):
+            if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml"):
+                with f.open("rb") as stream:report["file_sha256"][str(f.relative_to(a.output))]=hashlib.file_digest(stream,"sha256").hexdigest()
         (a.output/"recording.json").write_text(json.dumps(report,indent=2)+"\n");print(json.dumps(report),flush=True)
     if not report["pass"]:raise RuntimeError("actual Clearpath motion/sensor/truth bring-up incomplete")
     print("CLEARPATH_ACTUAL_MOVING_RECORDING_PASS",a.robot,flush=True)

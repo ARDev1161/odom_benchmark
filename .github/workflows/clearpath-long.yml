@@ -1,0 +1,58 @@
+name: M11 Clearpath long routes
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/record_clearpath.py'
+      - 'benchmark/run_clearpath.sh'
+      - 'benchmark/nav2_route.py'
+      - 'benchmark/clearpath_nav2_config.py'
+      - '.github/workflows/clearpath-long.yml'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: All twelve routes per robot (otherwise one per map)
+        type: boolean
+        default: true
+      seed:
+        description: Simulation seed
+        type: number
+        default: 0
+permissions:
+  contents: read
+jobs:
+  route:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        robot: [jackal, ridgeback]
+        route: ${{ fromJSON(inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install official simulator and Nav2
+        run: |
+          mkdir -p clearpath-output
+          sudo apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros python3-yaml
+          dpkg-query -W 'ros-jazzy-*' > clearpath-output/ros-package-versions.tsv
+      - name: Follow common actual route
+        env:
+          ROBOT: ${{ matrix.robot }}
+          ROUTE: ${{ matrix.route }}
+          SEED: ${{ inputs.seed || 0 }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_clearpath.sh "$ROBOT" "${ROUTE%/*}" clearpath-output/recording "${ROUTE#*/}" "$SEED"
+          cat clearpath-output/recording/route-result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-long-${{ strategy.job-index }}
+          path: clearpath-output/
+          compression-level: 0

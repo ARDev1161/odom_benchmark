@@ -16,7 +16,9 @@ from lifecycle_msgs.srv import ChangeState
 from lifecycle_msgs.msg import Transition
 from action_msgs.msg import GoalStatus
 from tf2_msgs.msg import TFMessage
-from tf2_ros import TransformBroadcaster,StaticTransformBroadcaster
+from tf2_ros import TransformBroadcaster,StaticTransformBroadcaster,Buffer
+from rclpy.qos import QoSProfile,DurabilityPolicy,ReliabilityPolicy
+from rclpy.time import Time
 from routes import catalog,dense_segment,length,validate_route
 from evaluator import yaw
 
@@ -25,19 +27,31 @@ def wrap(a):return math.atan2(math.sin(a),math.cos(a))
 def quaternion(q,a):q.z=math.sin(a/2);q.w=math.cos(a/2)
 def main():
     p=argparse.ArgumentParser();p.add_argument("--world",required=True);p.add_argument("--route",required=True)
-    p.add_argument("--output",type=Path,required=True);a=p.parse_args()
+    p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--robot",choices=["turtlebot3","jackal","ridgeback"],default="turtlebot3");a=p.parse_args()
     c=catalog();route=c["routes"][a.world][a.route];validate_route(a.world,route,c["shared_clearance_m"])
     points=route["points"]
     rclpy.init();node=rclpy.create_node("benchmark_nav2_driver")
     tf=TransformBroadcaster(node);static=StaticTransformBroadcaster(node)
     mount=TransformStamped();mount.header.frame_id="route_base";mount.child_frame_id="base_scan"
     mount.transform.translation.x=-.064;mount.transform.translation.z=.121;mount.transform.rotation.w=1.
-    static.sendTransform(mount)
+    ns_robot={"jackal":"j100_0000","ridgeback":"r100_0000"}.get(a.robot)
+    model=ns_robot+"/robot" if ns_robot else "turtlebot3_waffle_pi"
+    mount_buffer=Buffer()
+    mount_sub=None
+    if ns_robot:
+        def on_static(msg):
+            for t in msg.transforms:mount_buffer.set_transform_static(t,"clearpath_description")
+        qos=QoSProfile(depth=100,durability=DurabilityPolicy.TRANSIENT_LOCAL,reliability=ReliabilityPolicy.RELIABLE)
+        mount_sub=node.create_subscription(TFMessage,"/"+ns_robot+"/tf_static",on_static,qos)
+    else:static.sendTransform(mount)
     pub=node.create_publisher(Odometry,"/route_control/odom",10)
     state={"pose":None,"stamp":None,"travel":0.,"previous":None}
     def truth(m):
         for t in m.transforms:
-            if t.child_frame_id.split("/")[-1].split("::")[-1]!="turtlebot3_waffle_pi":continue
+            if ns_robot:
+                if t.child_frame_id.lstrip("/")!=model:continue
+            elif t.child_frame_id.split("/")[-1].split("::")[-1]!=model:continue
             ts=ns(t.header.stamp);old=state["stamp"]
             if ts<=0 or (old is not None and ts<=ns(old)):continue
             x,y=t.transform.translation.x,t.transform.translation.y
@@ -69,6 +83,18 @@ def main():
         return f.result()
     try:
         wait(lambda:state["pose"] is not None and client.service_is_ready() and (a.output/"route-ready").exists(),120)
+        if ns_robot:
+            frames=["lidar2d_0_laser"]+(["lidar2d_1_laser"] if a.robot=="ridgeback" else [])
+            wait(lambda:all(mount_buffer.can_transform("base_link",f,Time()) for f in frames),30)
+            transforms=[]
+            for f in frames:
+                t=mount_buffer.lookup_transform("base_link",f,Time())
+                t.header.frame_id="route_base";transforms.append(t)
+            static.sendTransform(transforms)
+            (a.output/"controller-mounts.json").write_text(json.dumps([
+                dict(frame=t.child_frame_id,xyz=[t.transform.translation.x,t.transform.translation.y,t.transform.translation.z],
+                     quat_xyzw=[t.transform.rotation.x,t.transform.rotation.y,t.transform.rotation.z,t.transform.rotation.w])
+                for t in transforms],indent=2)+"\n")
         for i in (Transition.TRANSITION_CONFIGURE,Transition.TRANSITION_ACTIVATE):
             req=ChangeState.Request();req.transition.id=i
             if not result(client.call_async(req),60).success:raise RuntimeError("Nav2 lifecycle failed")
