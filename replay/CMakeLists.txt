@@ -9,9 +9,13 @@ set(LIBODOM_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LIBODOM_WITH_MHERB ON CACHE BOOL "" FORCE)
 set(LIBODOM_WITH_MHERB_UKF ON CACHE BOOL "" FORCE)
 set(LIBODOM_WITH_ENCODER ON CACHE BOOL "" FORCE)
+set(LIBODOM_WITH_GNSS ON CACHE BOOL "" FORCE)
 add_subdirectory(${LIBODOM_SOURCE} libodom)
 add_executable(replay replay.cpp)
 target_link_libraries(replay PRIVATE odom::odom odom::mherb odom::mherb_ukf odom::encoder)
 
 add_executable(flow_replay flow_replay.cpp)
 target_link_libraries(flow_replay PRIVATE odom::odom odom::mherb odom::mherb_ukf odom::encoder)
+
+add_executable(gnss_probe gnss_probe.cpp)
+target_link_libraries(gnss_probe PRIVATE odom::gnss)
