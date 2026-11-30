@@ -42,7 +42,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev
       - name: Flow sign, scale, rotation and texture rejection
-        run: python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+        run: |
+          python3 -c 'import cv2, numpy'
+          python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
       - name: Capture actual downward camera and moving robot
         run: |
           source /opt/ros/jazzy/setup.bash
