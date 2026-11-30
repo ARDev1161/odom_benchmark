@@ -1,0 +1,51 @@
+name: M11 X500 PX4 pilot
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/*x500*'
+      - 'robots/x500/**'
+      - '.github/workflows/x500.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  x500-sitl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: PX4/PX4-Autopilot
+          ref: 6ea3539157ca358c70a515878b77077af7d4611d
+          path: upstream/px4
+          submodules: recursive
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install pinned SITL prerequisites and ROS Gazebo Harmonic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-gz-transport-vendor libgl1-mesa-dri libegl-mesa0 python3-venv
+          bash upstream/px4/Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools
+          python3 -m venv .mavsdk
+          .mavsdk/bin/pip install mavsdk==3.10.2
+      - name: Build actual PX4 SITL with Gazebo bridge
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export GZ_DISTRO=harmonic
+          cd upstream/px4
+          make -j2 px4_sitl_default
+          test -f build/px4_sitl_default/rootfs/gz_env.sh
+          test -x build/px4_sitl_default/bin/px4
+      - name: Actual X500 takeoff, waypoint flight and landing
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_x500.sh upstream/px4 x500-output .mavsdk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-pilot
+          path: x500-output/
