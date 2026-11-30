@@ -1,0 +1,54 @@
+name: M11 RF2O long-route calibration
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/rf2o_calibrate.py'
+      - '.github/workflows/rf2o-calibration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  calibration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Build separate GPL pair producer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-nav-msgs ros-jazzy-ros-base ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py python3-numpy
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+      - name: Verify and process nine actual completed indoor routes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p calibration-output
+          for i in {0..8}; do
+            d="calibration-output/nav2-route-$i"
+            mkdir -p "$d"
+            gh run download 46460840755 -R "$GITHUB_REPOSITORY" -n "nav2-route-$i" -D "$d"
+            python3 benchmark/rf2o_calibrate.py --root "$d" --verify-index "$i" --output "$d/verified.json"
+            python3 benchmark/export_scans.py --bag "$d/sensors" --output "$d/scans.txt"
+            build-rf2o/rf2o_pair_survey "$d/scans.txt" "$d/pairs.csv" >"$d/rf2o.log" 2>&1
+            rm -rf "$d/sensors" "$d/scans.txt"
+          done
+          python3 benchmark/rf2o_calibrate.py --root calibration-output --output calibration-output/calibration.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rf2o-long-calibration
+          path: calibration-output/
