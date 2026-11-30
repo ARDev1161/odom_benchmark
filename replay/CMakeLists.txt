@@ -19,3 +19,9 @@ target_link_libraries(flow_replay PRIVATE odom::odom odom::mherb odom::mherb_ukf
 
 add_executable(gnss_probe gnss_probe.cpp)
 target_link_libraries(gnss_probe PRIVATE odom::gnss)
+
+if(LIBODOM_WITH_INERTIAL_MOTION)
+  find_package(Eigen3 3.4 REQUIRED NO_MODULE)
+  add_executable(inertial_replay inertial_replay.cpp)
+  target_link_libraries(inertial_replay PRIVATE odom::inertial_motion Eigen3::Eigen)
+endif()
