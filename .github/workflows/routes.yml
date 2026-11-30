@@ -1,0 +1,54 @@
+name: M11 common long routes
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/routes*'
+      - 'benchmark/test_routes.py'
+      - 'benchmark/nav2_route.py'
+      - 'robots/nav2/**'
+      - '.github/workflows/routes.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p 'test_routes.py' -v
+      - run: python3 benchmark/routes.py --output route-summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: route-geometry
+          path: route-summary.json
+  nav2-pilot:
+    needs: geometry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install Gazebo and Nav2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0
+      - name: Follow actual long route and record
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_tb3.sh calibration_arena upstream/turtlebot3 route-output 0 cross_loop
+          cat route-output/route-result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nav2-route-pilot
+          path: route-output/
+          compression-level: 0
