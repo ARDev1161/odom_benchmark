@@ -51,14 +51,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
           source /opt/ros/jazzy/setup.bash
-          python3 benchmark/export_gnss_ahrs.py --root recording --robot "$ROBOT" --output probe
+          root=recording
+          if [[ "$ROBOT" == jackal ]]; then root=recording/jackal; fi
+          test -f "$root/recording.json"
+          echo "RECORDING_ROOT=$root" >> "$GITHUB_ENV"
+          python3 benchmark/export_gnss_ahrs.py --root "$root" --robot "$ROBOT" --output probe
           cmake -S replay -B build-gnss -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-gnss --target gnss_probe -j2
       - name: Process real fix and raw inertial data, then evaluate
         run: |
           build-gnss/gnss_probe probe/fix.txt probe/gnss.jsonl
           python3 benchmark/ahrs_probe.py --imu probe/imu.jsonl --output probe/ahrs.jsonl
-          python3 benchmark/evaluate_gnss_ahrs.py --root probe --truth recording/truth.jsonl
+          python3 benchmark/evaluate_gnss_ahrs.py --root probe --truth "$RECORDING_ROOT/truth.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
