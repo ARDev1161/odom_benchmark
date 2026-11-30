@@ -1,7 +1,13 @@
 import unittest
-import cv2
-import numpy as np
-from optical_flow import estimate
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2=None
+if cv2 is not None:
+    from optical_flow import estimate
+
+@unittest.skipIf(cv2 is None,"OpenCV optional in pure-Python bootstrap; required in optical-flow CI")
 class FlowTests(unittest.TestCase):
     def setUp(self):
         self.a=np.zeros((240,320),np.uint8)
