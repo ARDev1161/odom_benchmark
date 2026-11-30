@@ -1,0 +1,94 @@
+name: M11 optical flow long routes
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/flow_world.py'
+      - 'benchmark/run_flow.sh'
+      - 'benchmark/export_flow.py'
+      - 'benchmark/evaluate_flow.py'
+      - 'replay/flow_replay.cpp'
+      - '.github/workflows/flow-long.yml'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: All twelve routes (otherwise one per map)
+        type: boolean
+        default: true
+      seed:
+        description: Simulation and texture seed
+        type: number
+        default: 0
+permissions:
+  contents: read
+jobs:
+  flow-long:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        route: ${{ fromJSON(inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install Gazebo and OpenCV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
+      - name: Flow sign, scale, rotation and texture rejection
+        run: |
+          python3 -c 'import cv2, numpy'
+          python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+      - name: Capture actual downward camera and complete Nav2 route
+        env:
+          ROUTE: ${{ matrix.route }}
+          SEED: ${{ inputs.seed || 0 }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_flow.sh upstream/turtlebot3 flow-output "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
+          cat flow-output/route-result.json
+          sha256sum flow-output/floor_texture.png flow-output/world.sdf > flow-output/texture-world.sha256
+          python3 benchmark/export_flow.py --bag flow-output/sensors --output flow-output/raw.csv
+          python3 benchmark/evaluate_flow.py --truth flow-output/truth.jsonl --flow flow-output/raw.flow.jsonl --output flow-output/producer.metrics.json
+      - name: Build pinned core replay
+        run: |
+          cmake -S replay -B build-flow -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-flow --target flow_replay -j2
+      - name: All eight physical masks on identical data
+        run: |
+          mkdir -p flow-output/replay
+          for backend in mherb.ekf mherb.ukf; do
+            for mask in all wheel imu flow wheel_imu wheel_flow imu_flow none; do
+              p="flow-output/replay/${backend}_${mask}"
+              build-flow/flow_replay flow-output/raw.csv "$mask" "$backend" "$p.jsonl" | tee "$p.summary.json"
+              python3 benchmark/evaluate_flow.py --truth flow-output/truth.jsonl --estimates "$p.jsonl" --output "$p.metrics.json"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-optical-flow-long-${{ strategy.job-index }}
+          path: flow-output/
+          compression-level: 0
