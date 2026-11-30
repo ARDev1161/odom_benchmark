@@ -3,6 +3,7 @@ set -euo pipefail
 robot="${1:?robot}"
 world="${2:?world}"
 out="$(realpath -m "${3:?output}")"
+route="${4:-}"; seed="${5:-0}"
 mkdir -p "$out/setup"
 cp "robots/clearpath/$robot.yaml" "$out/setup/robot.yaml"
 if [[ "$robot" == jackal ]]; then ns=j100_0000; else ns=r100_0000; fi
@@ -41,7 +42,7 @@ unset DISPLAY
 pids=()
 cleanup(){ for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done; sleep 2; for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done; }
 trap cleanup EXIT
-setsid gz sim -s -r --headless-rendering --seed 0 -v 3 "$out/worlds/$world.sdf" >"$out/gazebo.log" 2>&1 &
+setsid gz sim -s -r --headless-rendering --seed "$seed" -v 3 "$out/worlds/$world.sdf" >"$out/gazebo.log" 2>&1 &
 pids+=("$!")
 for i in {1..30}; do if gz service -l | grep -q "/world/$world/create"; then break; fi; sleep 1; done
 gz service -l | grep "/world/$world/create"
@@ -49,7 +50,19 @@ setsid ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[g
 pids+=("$!")
 setsid ros2 launch clearpath_gz robot_spawn.launch.py "setup_path:=$out/setup/" "world:=$world" rviz:=false use_sim_time:=true generate:=false z:=0.15 >"$out/spawn.log" 2>&1 &
 pids+=("$!")
-if ! python3 benchmark/wait_clearpath_controllers.py --namespace "$ns" | tee "$out/controller-gate.log" || ! python3 benchmark/record_clearpath.py --robot "$robot" --output "$out"; then
+python3 benchmark/wait_clearpath_controllers.py --namespace "$ns" | tee "$out/controller-gate.log"
+args=(--robot "$robot" --output "$out" --seed "$seed")
+if [[ -n "$route" ]]; then
+  python3 benchmark/clearpath_nav2_config.py --robot "$robot" --output "$out/controller.yaml"
+  setsid ros2 run nav2_controller controller_server --ros-args --params-file "$out/controller.yaml" -r cmd_vel:="/$ns/cmd_vel" >"$out/nav2.log" 2>&1 &
+  pids+=("$!")
+  setsid python3 benchmark/nav2_route.py --robot "$robot" --world "$world" --route "$route" --output "$out" >"$out/route.log" 2>&1 &
+  pids+=("$!")
+  args+=(--route-mode)
+fi
+if ! python3 benchmark/record_clearpath.py "${args[@]}"; then
+  cat "$out/route-result.json" 2>/dev/null || true
+  tail -n 80 "$out/nav2.log" "$out/route.log" 2>/dev/null || true
   gz topic -l > "$out/gz-topics.txt" || true
   timeout 8 gz topic -e -n 1 -t "/model/$ns/robot/pose" > "$out/model-pose-sample.txt" 2>&1 || true
   tail -n 70 "$out/spawn.log" || true
