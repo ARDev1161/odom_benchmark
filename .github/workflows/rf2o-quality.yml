@@ -1,0 +1,53 @@
+name: M11 RF2O quality survey
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/rf2o_quality.py'
+      - '.github/workflows/rf2o-quality.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  quality:
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [2, 5, 8]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46488916403
+          name: rf2o-long-calibration
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46460840755
+          name: nav2-route-${{ matrix.index }}
+          path: recording
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Evaluate scan geometry and physically plausible motion gates
+        env:
+          INDEX: ${{ matrix.index }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py python3-numpy
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p quality-output
+          python3 benchmark/rf2o_calibrate.py --root recording --verify-index "$INDEX" --output quality-output/verified.json
+          cmp quality-output/verified.json "prior/nav2-route-$INDEX/verified.json"
+          python3 benchmark/export_scans.py --bag recording/sensors --output recording/scans.txt
+          python3 benchmark/rf2o_quality.py --scans recording/scans.txt --pairs "prior/nav2-route-$INDEX/pairs.csv" --truth recording/truth.jsonl --output quality-output/quality.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rf2o-quality-${{ matrix.index }}
+          path: quality-output/
