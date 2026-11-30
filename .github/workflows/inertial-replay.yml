@@ -1,0 +1,107 @@
+name: M11 actual X500 inertial replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/export_inertial.py'
+      - 'replay/inertial_replay.cpp'
+      - '.github/workflows/inertial-replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inertial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joslo2345/kalman-cpp
+          ref: 1dc5c0db5810c6d1a42080155d0dd649b2e31f8d
+          path: upstream/linear-kalman
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gtsam-cache
+        with:
+          path: ${{ runner.temp }}/gtsam-install
+          key: gtsam-4.3.0-71a25ca3-ubuntu24-gcc-v1
+      - uses: actions/checkout@v4
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        with:
+          repository: borglab/gtsam
+          ref: 71a25ca36c084cbad1f872e812d6d97fbadfdb05
+          path: upstream/gtsam
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build python3-numpy ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+      - name: Build pinned GTSAM
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S upstream/gtsam -B "$RUNNER_TEMP/gtsam-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gtsam-install" \
+            -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_UNSTABLE=OFF \
+            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
+            -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+            -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_SUPPORT_NESTED_DISSECTION=OFF \
+            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_BUILD_WITH_CCACHE=OFF \
+            -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
+          cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Build exact libodom inertial backend
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          cmake -S replay -B build-inertial -DCMAKE_BUILD_TYPE=Release \
+            -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" \
+            -DLIBODOM_LINEAR_KF_INCLUDE_DIR="$PWD/upstream/linear-kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gtsam-install" -DLIBODOM_WITH_INERTIAL_MOTION=ON
+          cmake --build build-inertial --target inertial_replay --parallel 2
+      - name: Replay four actual flights with independent estimator masks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          mkdir -p results
+          for i in 0 1 2 3; do
+            d="results/route-$i"
+            mkdir -p "$d"
+            gh run download 46516848649 -R "$GITHUB_REPOSITORY" -n "x500-long-$i" -D "$d/recording"
+            python3 benchmark/export_gnss_ahrs.py --root "$d/recording" --robot x500 --output "$d/raw"
+            for profile in gaussian outage multipath; do
+              python3 benchmark/gnss_noise.py --input "$d/raw/fix.txt" --output "$d/$profile.txt" --profile "$profile" --seed 0
+              python3 benchmark/export_inertial.py --root "$d/raw" --fix "$d/$profile.txt" --output "$d/$profile"
+              masks=(all all_ungated)
+              if [[ "$profile" == gaussian ]]; then masks+=(imu gps none imu_dropout); fi
+              for mask in "${masks[@]}"; do
+                p="$d/$profile/$mask"
+                build-inertial/inertial_replay "$d/$profile/initial.txt" "$d/$profile/events.txt" "$mask" "$p.jsonl" | tee "$p.summary.txt"
+                python3 benchmark/evaluator.py --truth "$d/recording/truth.jsonl" --estimates "$p.jsonl" --space se3 --output "$p.metrics.json"
+                cat "$p.metrics.json"
+              done
+            done
+            rm -rf "$d/recording/sensors"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-inertial-replay
+          path: results/
