@@ -30,11 +30,12 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--seconds",type=float,default=10)
     p.add_argument("--seed",type=int,default=0)
+    p.add_argument("--route-mode",action="store_true")
     a=p.parse_args()
     if not 5<=a.seconds<=60:raise ValueError("duration 5..60 seconds")
     a.output.mkdir(parents=True,exist_ok=True)
     writer=rosbag2_py.SequentialWriter()
-    writer.open(rosbag2_py.StorageOptions(uri=str(a.output/"sensors"),storage_id="mcap"),
+    writer.open(rosbag2_py.StorageOptions(uri=str(a.output/"sensors"),storage_id="mcap",storage_preset_profile="zstd_fast" if a.route_mode else ""),
                 rosbag2_py.ConverterOptions("cdr","cdr"))
     for i,(name,(_,kind)) in enumerate(TOPICS.items()):
         writer.create_topic(rosbag2_py.TopicMetadata(id=i+1,name=name,type=kind,serialization_format="cdr"))
@@ -71,13 +72,19 @@ def main():
     subs.append(node.create_subscription(TFMessage,"/benchmark/truth",on_truth,qos_profile_sensor_data))
     start_wall=time.monotonic()
     try:
-        while time.monotonic()-start_wall<180:
+        while time.monotonic()-start_wall<(1800 if a.route_mode else 180):
             rclpy.spin_once(node,timeout_sec=.05)
             if state["now"] is None:continue
             if state["start"] is None:
                 if not truth or any(counts[k]<2 for k in TOPICS):continue
                 state["start"]=state["now"]
+                if a.route_mode:(a.output/"route-ready").touch()
             elapsed=(state["now"]-state["start"])/1e9
+            if a.route_mode:
+                result=a.output/"route-result.json"
+                if result.exists():
+                    state["done"]=json.loads(result.read_text())["success"];break
+                continue
             cmd=Twist()
             if elapsed< a.seconds-1:
                 cmd.linear.x=.12;cmd.angular.z=.18
@@ -97,7 +104,10 @@ def main():
                 "sensor_span_s":{k:(v[1]-v[0])/1e9 for k,v in spans.items()},
                 "truth_samples":len(truth),"displacement_m":distance,
                 "wheel_joints_changed":wheel_changed,"wall_s":time.monotonic()-start_wall}
-        report["pass"]=state["done"] and len(truth)>=20 and distance>.25 and wheel_changed>=2 and all(v>=5 for v in counts.values())
+        traveled=sum(math.dist(a["xyz"][:2],b["xyz"][:2]) for a,b in zip(truth,truth[1:]))
+        report["travel_m"]=traveled
+        report["route_mode"]=a.route_mode
+        report["pass"]=state["done"] and len(truth)>=20 and (traveled>35 if a.route_mode else distance>.25) and wheel_changed>=2 and all(v>=5 for v in counts.values())
         import hashlib
         report["file_sha256"]={str(f.relative_to(a.output)):hashlib.file_digest(f.open("rb"),"sha256").hexdigest() for f in sorted(a.output.rglob("*")) if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml")}
         (a.output/"recording.json").write_text(json.dumps(report,indent=2)+"\n")
