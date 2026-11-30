@@ -18,6 +18,9 @@
       "planned": {
         "vision": [
           "rgb"
+        ],
+        "flow": [
+          "down_camera"
         ]
       }
     },
@@ -47,6 +50,9 @@
         ],
         "lidar3d": [
           "lidar3d"
+        ],
+        "flow": [
+          "down_camera"
         ]
       }
     },
@@ -96,7 +102,8 @@
       },
       "planned": {
         "flow": [
-          "down_camera"
+          "down_camera",
+          "rangefinder"
         ],
         "vision": [
           "rgb"
