@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Completed full route recording run ID
+        description: Optional single completed full route run (blank uses verified indoor + outdoor runs)
         type: string
-        default: '46460840755'
+        default: ''
       seed:
         description: Seed of recordings
         type: number
@@ -53,24 +53,33 @@ jobs:
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
           path: upstream/kalman
           persist-credentials: false
-      - name: Wait for source run completion (full replay only)
-        if: github.event_name != 'pull_request'
+      - name: Select immutable recording
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id || '46460840755' }}
+          REQUESTED_RUN: ${{ inputs.run_id }}
+          INDEX: ${{ matrix.item.idx }}
         run: |
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          for i in {1..100}; do
-            read -r status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.status,.conclusion // "pending"] | @tsv')
-            if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; exit; fi
-            sleep 15
-          done
-          exit 1
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            run=46437529633; index=0
+          elif [[ -n "$REQUESTED_RUN" ]]; then
+            run="$REQUESTED_RUN"; index="$INDEX"
+          elif (( INDEX < 9 )); then
+            run=46460840755; index="$INDEX"
+          else
+            run=46487218437; index=$((INDEX-9))
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]]
+          # Initial indoor run had three failed outdoor jobs; individual
+          # recording hashes and route success must be verified below.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)" == completed ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "index=$index" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ github.event_name == 'pull_request' && '46437529633' || inputs.run_id || '46460840755' }}
-          name: nav2-route-${{ matrix.item.idx }}
+          run-id: ${{ steps.source.outputs.run }}
+          name: nav2-route-${{ steps.source.outputs.index }}
           path: recording
       - uses: ros-tooling/setup-ros@v0.7
         with:
