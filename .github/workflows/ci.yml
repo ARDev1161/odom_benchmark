@@ -47,10 +47,13 @@ jobs:
           ref: 45633014a14e8f438495b532a723e4ad45cbbd31
           path: upstream/turtlebot3
           persist-credentials: false
-      - name: First actual TurtleBot3 recording
+      - name: Actual TurtleBot3 recording on all four maps
         run: |
           source /opt/ros/jazzy/setup.bash
-          bash benchmark/run_tb3.sh calibration_arena upstream/turtlebot3 probe-output/turtlebot3
+          for world in calibration_arena warehouse office outdoor_course; do
+            bash benchmark/run_tb3.sh "$world" upstream/turtlebot3 "probe-output/turtlebot3/$world" 0
+          done
+          python3 benchmark/summarize_recordings.py --root probe-output/turtlebot3 --output probe-output/turtlebot3-summary.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

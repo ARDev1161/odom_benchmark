@@ -3,6 +3,7 @@ set -euo pipefail
 world="${1:?world}"
 upstream="${2:?upstream checkout}"
 output="${3:?output directory}"
+seed="${4:-0}"
 mkdir -p "$output"
 test "$(git -C "$upstream" rev-parse HEAD)" = 45633014a14e8f438495b532a723e4ad45cbbd31
 python3 benchmark/turtlebot3.py --upstream "$upstream" --world "$world" --output "$output/world.sdf"
@@ -11,7 +12,7 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export ROS_DOMAIN_ID=84
 export GZ_PARTITION="m11_tb3_$world"
 unset DISPLAY
-gz sim -s -r --headless-rendering -v 3 --seed 0 "$output/world.sdf" >"$output/gazebo.log" 2>&1 &
+gz sim -s -r --headless-rendering -v 3 --seed "$seed" "$output/world.sdf" >"$output/gazebo.log" 2>&1 &
 gz_pid=$!
 ros2 run ros_gz_bridge parameter_bridge \
  '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
@@ -24,4 +25,4 @@ ros2 run ros_gz_bridge parameter_bridge \
  --ros-args -r /model/turtlebot3_waffle_pi/pose:=/benchmark/truth >"$output/bridge.log" 2>&1 &
 bridge_pid=$!
 trap 'kill "$gz_pid" "$bridge_pid" 2>/dev/null || true; wait "$gz_pid" "$bridge_pid" 2>/dev/null || true' EXIT
-python3 benchmark/record_tb3.py --output "$output"
+python3 benchmark/record_tb3.py --output "$output" --seed "$seed"
