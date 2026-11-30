@@ -1,0 +1,29 @@
+# Simulator-only robot configuration based on Clearpath Jazzy sample schema.
+serial_number: j100-0000
+version: 0
+system:
+  hosts:
+    - hostname: cpr-j100-0000
+      ip: 192.168.131.1
+  ros2:
+    namespace: j100_0000
+platform:
+  drivetrain:
+    control: diff_4wd
+    wheels:
+      front: outdoor
+      rear: outdoor
+  attachments:
+    - name: front_fender
+      type: j100.fender
+    - name: rear_fender
+      type: j100.fender
+      rpy: [0.0, 0.0, 3.1415]
+  mcu:
+    protocol: proton
+sensors:
+  lidar2d:
+    - model: hokuyo_ust
+      parent: front_0_mount
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
