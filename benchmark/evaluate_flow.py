@@ -34,6 +34,10 @@ def trajectory(truth,estimates):
     times=[r["stamp_ns"] for r in truth]
     t=estimates[0]["stamp_ns"]
     origin=interpolate(truth,times,t,100_000_000)
+    if origin is None and 0<=times[0]-t<=100_000_000:
+        # Recorder waits for truth and every sensor before issuing motion.
+        # First actual reference is usable during this bounded stationary startup.
+        origin=truth[0]
     if origin is None:raise ValueError("initial truth outside recording")
     h=yaw(origin["quat_xyzw"]);c,s=math.cos(h),math.sin(h)
     aligned=[]
