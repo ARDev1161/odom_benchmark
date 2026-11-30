@@ -420,12 +420,16 @@
             -9
           ],
           [
-            5,
+            8,
             -9
           ],
           [
-            5,
-            0
+            8,
+            -7
+          ],
+          [
+            0,
+            -7
           ],
           [
             0,
@@ -460,9 +464,7 @@
             0
           ]
         ],
-        "allowed_traversable": [
-          "low_friction_patch"
-        ]
+        "allowed_traversable": []
       },
       "terrain_loop": {
         "points": [
@@ -475,16 +477,24 @@
             -4
           ],
           [
-            8,
+            1.8,
             -4
           ],
           [
+            1.8,
+            -8
+          ],
+          [
             8,
             -8
           ],
           [
+            8,
+            -10
+          ],
+          [
             0,
-            -8
+            -10
           ],
           [
             0,
@@ -507,9 +517,7 @@
             0
           ]
         ],
-        "allowed_traversable": [
-          "low_friction_patch"
-        ]
+        "allowed_traversable": []
       },
       "cross_course": {
         "points": [
@@ -550,11 +558,11 @@
             0
           ],
           [
-            5,
+            1.8,
             0
           ],
           [
-            5,
+            1.8,
             -9
           ],
           [
@@ -566,9 +574,7 @@
             0
           ]
         ],
-        "allowed_traversable": [
-          "low_friction_patch"
-        ]
+        "allowed_traversable": []
       }
     }
   }
