@@ -7,6 +7,7 @@ on:
       - 'replay/guarded_replay.cpp'
       - 'benchmark/guarded_windows.py'
       - 'benchmark/compare_guarded.py'
+      - 'benchmark/test_compare_guarded.py'
       - '.github/workflows/guarded-fallback.yml'
   workflow_dispatch:
 permissions:
@@ -18,7 +19,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        capture: [dry-0, dry-1, low-0]
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -49,6 +50,8 @@ jobs:
           cmake --build build --parallel 2
       - name: Matched guarded replay with AHRS and gyro-coast
         run: |
+          set -eo pipefail
+          python3 -m unittest discover -s benchmark -p test_compare_guarded.py -v
           mkdir -p results
           sha256sum recording/raw.csv recording/dropout.csv recording/windows.jsonl recording/truth.jsonl > results/inputs.sha256
           for attitude in ahrs gyro_coast; do
