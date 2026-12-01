@@ -3,6 +3,7 @@ No truth is passed to the executable. Evaluator aligns only the initial gauge,
 using first accepted acquisition stamp, never a trajectory fit.
 """
 import argparse
+import bisect
 import itertools
 import json
 import math
@@ -32,6 +33,29 @@ def aligned_truth(truth,stamp):
     return result
 
 
+def score(truth,estimates,stamp):
+    # The first accepted observation can precede the first evaluator truth
+    # message. Never move the estimator origin to a later pose or fit a gauge.
+    times=[r["stamp_ns"] for r in truth]
+    if not stamp or interpolate(truth,times,stamp,100_000_000) is not None:
+        result=evaluate(aligned_truth(truth,stamp),estimates)
+        result["absolute_gauge_status"]="available" if stamp else "no_observation"
+        return result
+    validate(estimates)
+    etimes=[r["stamp_ns"] for r in estimates]
+    counts=dict(fresh=0,invalid=0,missing=0)
+    for t in times:
+        i=bisect.bisect_right(etimes,t)-1
+        key="missing" if i<0 or t-etimes[i]>100_000_000 else ("fresh" if estimates[i]["valid"] else "invalid")
+        counts[key]+=1
+    return dict(space="se2",estimate_samples=len(estimates),matched_valid_samples=0,
+                valid_samples_without_truth=sum(r["valid"] for r in estimates),
+                truth_samples=len(truth),valid_fraction=counts["fresh"]/len(truth),
+                invalid_fraction=counts["invalid"]/len(truth),missing_fraction=counts["missing"]/len(truth),
+                ate_rmse_m=None,orientation_rmse_rad=None,max_error_m=None,
+                absolute_gauge_status="initial_truth_unavailable")
+
+
 def run(root,events,exe,out):
     manifest=json.loads((events/"events.json").read_text())
     rec=json.loads((root/"recording.json").read_text())
@@ -55,20 +79,22 @@ def run(root,events,exe,out):
                 if set(s["sources"])!=set(selected) or any(s["sources"][k]["attempted"]!=manifest["counts"][k] for k in selected):
                     raise ValueError("mask did not consume identical source events")
                 if s["ticks"]!=manifest["counts"]["clock"]:raise ValueError("clock grid changed")
-                metrics=evaluate(aligned_truth(truth,s["initial_stamp_ns"]),load(est))
+                metrics=score(truth,load(est),s["initial_stamp_ns"])
                 metrics["initial_gauge_stamp_ns"]=s["initial_stamp_ns"]
                 metrics["truth_reference"]="Gazebo model pose; model/base identity not independently verified"
                 (out/(stem+".metrics.json")).write_text(json.dumps(metrics,indent=2,allow_nan=False)+"\n")
                 results.append(dict(summary=s,metrics=metrics))
     report=dict(robot=manifest["robot"],seed=manifest["seed"],source_count=len(manifest["sources"]),
                 mask_count=2**len(manifest["sources"]),case_count=len(results),results=results,
-                events_sha256=manifest["events_sha256"],covariance_status="uncalibrated_pilot",
+                events_sha256=manifest["events_sha256"],absolute_gauge_unavailable_cases=sum(r["metrics"]["absolute_gauge_status"]=="initial_truth_unavailable" for r in results),
+                covariance_status="uncalibrated_pilot",
                 calibration_status="not_assessed",production_admitted=False)
     (out/"matrix-report.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
     print("CLEARPATH_MULTISOURCE_REPLAY",json.dumps(dict(robot=report["robot"],seed=report["seed"],
         mask_count=report["mask_count"],case_count=report["case_count"],
         cases=[dict(mask=r["summary"]["mask"],backend=r["summary"]["backend"],profile=r["summary"]["profile"],
                     valid_fraction=r["metrics"]["valid_fraction"],ate_rmse_m=r["metrics"]["ate_rmse_m"],
+                    absolute_gauge_status=r["metrics"]["absolute_gauge_status"],
                     sources=r["summary"]["sources"]) for r in results]),allow_nan=False),flush=True)
 
 
