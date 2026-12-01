@@ -6,6 +6,9 @@ on:
       - 'replay/velocity_bridge/**'
       - 'replay/velocity_bridge.cpp'
       - 'benchmark/bridge_anchors.py'
+      - 'benchmark/ahrs_probe.py'
+      - 'benchmark/export_slip_imu.py'
+      - 'benchmark/segment_error_audit.py'
       - 'benchmark/evaluate_bridge.py'
       - 'benchmark/aggregate_bridge.py'
       - 'benchmark/test_aggregate_bridge.py'
@@ -36,25 +39,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46551508213
+          run-id: 46566845054
           name: physical-slip-${{ matrix.capture }}
           path: recording
-      - name: Build bridge against pinned core
+      - name: Build bridge against pinned core and install raw-bag tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libeigen3-dev
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
           cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build --parallel 2
       - name: Compare IMU propagation and wheel speeds on identical physical recordings
         run: |
+          source /opt/ros/jazzy/setup.bash
           mkdir -p results
-          sha256sum recording/raw.csv recording/raw.flow.jsonl recording/imu_full.csv recording/truth.jsonl recording/dropout.fault.json > results/inputs.sha256
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m=json.loads(Path('recording/slip_treatment.json').read_text())
+          assert m['angular_accel_limit_rad_s2']==2.0 and m['imu_mount_m']==[0.,0.,0.],m
+          PY
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output results/imu_full.csv
+          sha256sum recording/raw.csv recording/raw.flow.jsonl results/imu_full.csv recording/truth.jsonl recording/dropout.fault.json recording/slip_treatment.json > results/inputs.sha256
           python3 benchmark/bridge_anchors.py --flow recording/raw.flow.jsonl --dropout recording/dropout.fault.json --output results/anchors.csv
           for attitude in ahrs gyro_coast; do
-            build/velocity_bridge recording/imu_full.csv results/anchors.csv "$attitude" "results/$attitude.predictions.jsonl"
+            build/velocity_bridge results/imu_full.csv results/anchors.csv "$attitude" "results/$attitude.predictions.jsonl"
             python3 benchmark/evaluate_bridge.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.metrics.json"
             python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.pose.json"
           done
+          python3 benchmark/segment_error_audit.py --truth recording/truth.jsonl --commands recording/commands.json --results results --output results/segment-audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -77,6 +89,7 @@ jobs:
           mkdir -p pooled
           python3 benchmark/aggregate_bridge.py --root collected --output pooled/bridge-comparison.json
           python3 benchmark/evaluate_bridge_pose.py --root collected --output pooled/pose-comparison.json
+          python3 benchmark/segment_error_audit.py --root collected --output pooled/segment-audit.json
       - uses: actions/upload-artifact@v4
         with:
           name: bridge-pooled-comparison
