@@ -19,7 +19,15 @@ def sha(path):
 
 def load_mounts(root,robot):
     p=root/"controller-mounts.json"
-    rows=json.loads(p.read_text())
+    if (root/"static-mounts.jsonl").exists():
+        p=root/"static-mounts.jsonl"
+        rows=[json.loads(line) for line in p.read_text().splitlines()]
+        rows=[row for row in rows if row["kind"]=="scan"]
+        if any(row["robot"]!=robot or row["base"]!="base_link" for row in rows):raise ValueError("fresh static frame identity")
+        rec=json.loads((root/"recording.json").read_text())
+        if rec["file_sha256"].get(p.name)!=sha(p):raise ValueError("fresh mount hash mismatch")
+    else:
+        rows=json.loads(p.read_text())
     expected={"lidar2d_0_laser"} if robot=="jackal" else {"lidar2d_0_laser","lidar2d_1_laser"}
     mounts={}
     for row in rows:
@@ -29,7 +37,7 @@ def load_mounts(root,robot):
         if len(xyz)!=3 or not all(math.isfinite(x) for x in xyz):raise ValueError("mount translation")
         mounts[f]=dict(xyz=xyz,quat_xyzw=q,planar_mount=planar_mount(xyz,q))
     if set(mounts)!=expected:raise ValueError("missing lidar mount")
-    return mounts,sha(p)
+    return mounts,sha(p),p.name
 
 
 def geometry(s):
@@ -60,7 +68,7 @@ def run(root,robot,out,min_period_ns):
     from rclpy.serialization import deserialize_message
     from sensor_msgs.msg import LaserScan
     rec=json.loads((root/"recording.json").read_text())
-    if rec.get("robot")!=robot or rec.get("pass") is not True or rec.get("route_mode") is not True:
+    if rec.get("robot")!=robot or rec.get("pass") is not True or (rec.get("route_mode") is not True and not (root/"static-mounts.jsonl").is_file()):
         raise ValueError("capture identity")
     hashes=rec["file_sha256"]
     if not any(k.endswith(".mcap") for k in hashes):raise ValueError("missing bag")
@@ -68,7 +76,7 @@ def run(root,robot,out,min_period_ns):
         if name=="truth.jsonl":continue
         p=(root/name).resolve()
         if not p.is_relative_to(root.resolve()) or sha(p)!=h:raise ValueError("capture hash mismatch")
-    mounts,mount_hash=load_mounts(root,robot)
+    mounts,mount_hash,mount_file=load_mounts(root,robot)
     ns="j100_0000" if robot=="jackal" else "r100_0000"
     topics={f"/{ns}/sensors/{f.removesuffix('_laser')}/scan":f for f in mounts}
     if {k for k,v in rec["selected"].items() if v==SCAN_TYPE}!=set(topics):
@@ -106,7 +114,7 @@ def run(root,robot,out,min_period_ns):
             file=file,sha256=sha(out/file))
     report=dict(robot=robot,seed=rec["seed"],mount_snapshot_sha256=mount_hash,
                 recording_sha256=sha(root/"recording.json"),sensor_bag_hashes={k:v for k,v in hashes.items() if k.endswith(".mcap")},
-                mount_provenance="historical actual controller static TF; hash observed at export",
+                mount_provenance=("capture-bound static TF" if mount_file=="static-mounts.jsonl" else "historical actual controller static TF; hash observed at export"),
                 sources=sources,calibration_status="not_assessed")
     (out/"scan-sources.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
     print("CLEARPATH_RF2O_SOURCES",json.dumps(report),flush=True)
