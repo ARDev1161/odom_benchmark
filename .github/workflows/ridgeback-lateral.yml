@@ -4,6 +4,7 @@ on:
     branches: [dev, feat/m11-clearpath-wheel-kinematics]
     paths:
       - 'benchmark/ridgeback_lateral_check.py'
+      - 'benchmark/test_ridgeback_lateral_check.py'
       - '.github/workflows/ridgeback-lateral.yml'
   workflow_dispatch:
 permissions:
@@ -20,6 +21,7 @@ jobs:
         seed: [0, 1]
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_ridgeback_lateral_check.py -v
       - name: Install official simulator
         run: |
           mkdir -p result
