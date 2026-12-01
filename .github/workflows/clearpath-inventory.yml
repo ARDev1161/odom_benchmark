@@ -1,0 +1,52 @@
+name: M11 Clearpath raw source inventory
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/clearpath_raw_inventory.py'
+      - 'benchmark/test_clearpath_raw_inventory.py'
+      - '.github/workflows/clearpath-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, route: arena, artifact: clearpath-long-0}
+          - {robot: jackal, route: warehouse, artifact: clearpath-long-3}
+          - {robot: jackal, route: office, artifact: clearpath-long-4}
+          - {robot: jackal, route: outdoor, artifact: clearpath-long-6}
+          - {robot: ridgeback, route: arena, artifact: clearpath-long-8}
+          - {robot: ridgeback, route: warehouse, artifact: clearpath-long-11}
+          - {robot: ridgeback, route: office, artifact: clearpath-long-12}
+          - {robot: ridgeback, route: outdoor, artifact: clearpath-long-14}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46523732456
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+          python3 -m unittest discover -s benchmark -p test_clearpath_raw_inventory.py -v
+      - name: Inspect real raw capture without motion truth or commands
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/clearpath_raw_inventory.py --recording capture/recording --robot "$ROBOT" --output results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-inventory-${{ matrix.item.robot }}-${{ matrix.item.route }}
+          path: results/
