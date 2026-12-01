@@ -13,7 +13,7 @@ source /opt/ros/jazzy/setup.bash
 bash benchmark/headless_probe.sh
 ```
 
-Текущий этап: генератор матрицы, четыре процедурных SDF мира, базовый SE(2)/SE(3) evaluator и проверка headless-датчиков. Роботы ещё не запущены; состав источников предварительный. Не считать тесты генератора результатами симуляции. Предыдущие контейнерные CI упали при загрузке Ubuntu apt зеркал, до Gazebo. Теперь пробуем нативный GitHub runner.
+Текущий этап: номинальные длинные маршруты всех четырёх платформ на seed 0 пройдены в отдельных CI; полная матрица и сопоставимый replay ещё не приняты. См. [актуальный статус](ROADMAP.md). Генератор `python3 benchmark/route_matrix.py --seeds 5 --include-variants --output output/route-matrix.json` формирует план, не результаты.
 
 Development: dev integration branch, main reserved for reviewed releases. No automatic live robot motion or deployment. Full plan and known limits in AGENTS.md and roadmap.
 
