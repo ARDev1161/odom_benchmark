@@ -1,0 +1,77 @@
+name: M11 Waffle contact model root cause controls
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/diagnose_contact_model.py'
+      - '.github/workflows/contact-model-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        control: [original, wheel_inertia, caster_inertia, caster_friction, wheel_and_caster_inertia]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: 6fd56923ca91c2e0a9b9453cc3c9b11f7dff2d6d
+          path: upstream/audit
+          persist-credentials: false
+      - run: bash benchmark/setup_jazzy_pinned.sh
+      - name: Install simulator and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy
+      - name: Reproduce identical dry-0 sequence with one contact-model factor changed
+        env:
+          CONTROL: ${{ matrix.control }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("benchmark/run_slip.sh")
+          s=p.read_text()
+          needle='python3 benchmark/slip_world.py --upstream "$upstream" --output "$out/world.sdf" --profile "$profile" --seed "$seed"'
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+'\npython3 benchmark/diagnose_contact_model.py --world "$out/world.sdf" --control "$CONTROL"')
+          Path("benchmark/run_slip_control.sh").write_text(s)
+          PY
+          bash -n benchmark/run_slip_control.sh
+          bash benchmark/run_slip_control.sh upstream/turtlebot3 recording dry 0
+          python3 benchmark/export_inputs.py --bag recording/sensors --output recording/raw.csv
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output recording/imu_full.csv
+      - name: Evaluate same encoder and gyro diagnostics without recalibrating
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 upstream/audit/benchmark/diagnose_odometry.py --recording recording --output recording/odometry-audit.json
+          python3 upstream/audit/benchmark/diagnose_joint_rates.py --bag recording/sensors --output recording/joints-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-control-${{ matrix.control }}
+          path: |
+            recording/world.sdf
+            recording/contact-control.json
+            recording/recording.json
+            recording/commands.json
+            recording/raw.csv
+            recording/imu_full.csv
+            recording/truth.jsonl
+            recording/odometry-audit.json
+            recording/joints-audit.json
+            recording/gazebo.log
+            recording/bridge.log
