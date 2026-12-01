@@ -1,0 +1,73 @@
+name: M11 Clearpath RF2O sources
+on:
+  pull_request:
+    branches: [dev, feat/m11-clearpath-static-mounts]
+    paths:
+      - 'benchmark/export_clearpath_scans.py'
+      - 'benchmark/clearpath_rf2o_pairs.py'
+      - 'benchmark/test_clearpath_rf2o_pairs.py'
+      - '.github/workflows/clearpath-rf2o.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scan-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, world: arena, artifact: clearpath-long-0}
+          - {robot: jackal, world: warehouse, artifact: clearpath-long-3}
+          - {robot: jackal, world: office, artifact: clearpath-long-4}
+          - {robot: jackal, world: outdoor, artifact: clearpath-long-6}
+          - {robot: ridgeback, world: arena, artifact: clearpath-long-8}
+          - {robot: ridgeback, world: warehouse, artifact: clearpath-long-11}
+          - {robot: ridgeback, world: office, artifact: clearpath-long-12}
+          - {robot: ridgeback, world: outdoor, artifact: clearpath-long-14}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_clearpath_rf2o_pairs.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46523732456
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Install pinned ROS repository and build isolated RF2O
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake libeigen3-dev
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+      - name: Produce independent LiDAR relative measurements
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result
+          python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "result/$f-sensor-pairs.csv" > "result/$f-rf2o.log" 2>&1
+          done
+          python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output result
+          cp scans/scan-sources.json result/
+          git -C upstream/rf2o rev-parse HEAD > result/rf2o-revision.txt
+      - name: Evaluator-only paired errors and inter-LiDAR agreement
+        run: python3 benchmark/clearpath_rf2o_pairs.py evaluate --recording capture/recording --scans scans --output result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-rf2o-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: result/
