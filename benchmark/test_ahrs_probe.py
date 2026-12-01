@@ -28,4 +28,19 @@ class RecoveryTests(unittest.TestCase):
         out=list(run(self.rows(range(10_000_000,510_000_000,10_000_000),accel=(0,9.81,0))))
         q=np.array(out[-1]["quat_xyzw"])[[3,0,1,2]]
         np.testing.assert_allclose(rotate(conj(q),[0,0,1]),[0,1,0],atol=1e-8)
+    def test_planar_gate_rejects_horizontal_acceleration_at_near_gravity_norm(self):
+        rows=self.rows(range(10_000_000,510_000_000,10_000_000))
+        rows+=self.rows(range(510_000_000,2_510_000_000,10_000_000),accel=(.4,0,9.81))
+        ordinary=list(run(rows))
+        gated=list(run(rows,planar_gravity_gate=True))
+        self.assertTrue(ordinary[-1]["tilt_correction"])
+        self.assertFalse(gated[-1]["tilt_correction"])
+        self.assertTrue(gated[-1]["valid"])
+        q=np.array(gated[-1]["quat_xyzw"])[[3,0,1,2]]
+        np.testing.assert_allclose(rotate(conj(q),[0,0,1]),[0,0,1],atol=1e-8)
+    def test_planar_gate_keeps_static_tilt_initialization(self):
+        out=list(run(self.rows(range(10_000_000,510_000_000,10_000_000),accel=(0,9.81,0)),planar_gravity_gate=True))
+        q=np.array(out[-1]["quat_xyzw"])[[3,0,1,2]]
+        np.testing.assert_allclose(rotate(conj(q),[0,0,1]),[0,1,0],atol=1e-8)
+        self.assertTrue(out[-1]["tilt_correction"])
 if __name__=="__main__":unittest.main()

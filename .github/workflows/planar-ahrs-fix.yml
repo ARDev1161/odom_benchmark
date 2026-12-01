@@ -1,0 +1,89 @@
+name: M11 planar AHRS gravity gate correction A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/ahrs_probe.py'
+      - 'benchmark/export_slip_imu.py'
+      - 'benchmark/test_ahrs_probe.py'
+      - '.github/workflows/planar-ahrs-fix.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46551508213
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46558353161
+          name: bridge-${{ matrix.capture }}
+          path: anchors
+      - name: Install ROS and numerical tools
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy libeigen3-dev
+          python3 -m unittest discover -s benchmark -p test_ahrs_probe.py -v
+      - name: Re-export actual IMU with corrected planar gate and compare
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p results before after
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output results/imu_full.csv
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+          for v in before after; do
+            imu=recording/imu_full.csv
+            if [ "$v" = after ]; then imu=results/imu_full.csv; fi
+            build/velocity_bridge "$imu" anchors/anchors.csv ahrs "$v/ahrs.predictions.jsonl"
+            python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "$v/ahrs.predictions.jsonl" --output "$v/ahrs.pose.json"
+          done
+          PYTHONPATH=benchmark python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from evaluator import load
+          from evaluate_bridge_pose import scores
+          def idx(p):
+              return {(r["kind"],r["anchor_ns"],r["horizon_ns"]):r for r in load(Path(p))}
+          a=idx("before/ahrs.pose.jsonl");b=idx("after/ahrs.pose.jsonl")
+          assert a.keys()==b.keys()
+          result={}
+          for kind in ("rolling","dropout"):
+              result[kind]={}
+              for h in (100000000,250000000,500000000,1000000000,2000000000):
+                  keys=[k for k in a if k[0]==kind and k[2]==h]
+                  assert all(all(a[k][f]==b[k][f] for f in ("truth","wheel","wheel_gyro")) for k in keys)
+                  common=[k for k in keys if a[k]["bridge"] is not None and b[k]["bridge"] is not None and a[k]["truth"] is not None]
+                  result[kind][str(h)]=dict(requested=len(keys),common=len(common),
+                      before=scores([a[k] for k in common],"bridge"),after=scores([b[k] for k in common],"bridge"))
+          print("PLANAR_AHRS_FIX",json.dumps(result,allow_nan=False),flush=True)
+          Path("results/comparison.json").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: planar-ahrs-fix-${{ matrix.capture }}
+          path: |
+            results/
+            before/
+            after/
