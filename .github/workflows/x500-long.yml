@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        route: ${{ fromJSON(inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
+        route: ${{ fromJSON(github.head_ref == 'feat/m11-remaining-route-coverage' && '["calibration_arena/perimeter","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/cross_aisles","office/rooms","office/upper_loop","outdoor_course/open_loop","outdoor_course/cross_course"]' || inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
