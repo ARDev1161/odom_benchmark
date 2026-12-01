@@ -1,0 +1,46 @@
+name: M11 Clearpath static sensor mounts
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/fixed_sensor_geometry.py'
+      - 'benchmark/capture_clearpath_mounts.py'
+      - 'benchmark/audit_clearpath_mounts.py'
+      - 'benchmark/test_fixed_sensor_geometry.py'
+      - '.github/workflows/clearpath-static-mounts.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mounts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        robot: [jackal, ridgeback]
+        seed: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_fixed_sensor_geometry.py -v
+      - name: Install ROS and actual Clearpath simulator
+        run: |
+          mkdir -p result
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+      - name: Capture physical sensors and fixed transforms
+        env:
+          ROBOT: ${{ matrix.robot }}
+          SEED: ${{ matrix.seed }}
+          M11_CAPTURE_STATIC_MOUNTS: '1'
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_clearpath.sh "$ROBOT" calibration_arena result/recording "" "$SEED"
+          python3 benchmark/audit_clearpath_mounts.py --recording result/recording --robot "$ROBOT" --output result/audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-mounts-${{ matrix.robot }}-seed-${{ matrix.seed }}
+          path: result/
