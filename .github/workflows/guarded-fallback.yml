@@ -1,0 +1,70 @@
+name: M11 guarded physical fallback replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/guarded/**'
+      - 'replay/guarded_replay.cpp'
+      - 'benchmark/guarded_windows.py'
+      - 'benchmark/compare_guarded.py'
+      - '.github/workflows/guarded-fallback.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 8dbe584be0c91594d2bfd9dbdbf9161b20e01f3a
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46551508213
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - name: Build guarded core replay
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/guarded -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Matched guarded replay with AHRS and gyro-coast
+        run: |
+          mkdir -p results
+          sha256sum recording/raw.csv recording/dropout.csv recording/windows.jsonl recording/truth.jsonl > results/inputs.sha256
+          for attitude in ahrs gyro_coast; do
+            python3 benchmark/guarded_windows.py --windows recording/windows.jsonl --output "results/$attitude.csv" --attitude "$attitude"
+            for data in raw dropout; do
+              for backend in mherb.ekf mherb.ukf; do
+                p="results/${data}_${backend}_${attitude}"
+                build/guarded_replay "recording/$data.csv" all "$backend" "$p.jsonl" adaptive "results/$attitude.csv" | tee "$p.summary.txt"
+                python3 benchmark/evaluate_planar_faults.py --truth recording/truth.jsonl --estimates "$p.jsonl" --fault "recording/$data.fault.json" --output "$p.metrics.json"
+              done
+            done
+          done
+          python3 benchmark/compare_guarded.py --recording recording --results results
+          find results -name '*.jsonl' -exec gzip {} +
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guarded-${{ matrix.capture }}
+          path: results/
