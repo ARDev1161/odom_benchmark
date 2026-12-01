@@ -62,7 +62,7 @@ int main(int argc,char** argv){
         }
         // Explicit differential-drive prior; not an independent sensor.
         std::optional<Stamp> wheel_stamp,gyro_stamp,flow_stamp,prior_stamp,prev_wheel_stamp;
-        double prev_v=0.,prev_w=0.,wheel_v=0.,wheel_w=0.,gyro_w=0.,risk=1.;
+        double prev_v=0.,prev_w=0.,wheel_w=0.,gyro_w=0.,risk=1.;
         size_t constraint_ticks=0,modeled_ticks=0,physical_ticks=0;
         double max_prior_variance=0.;
         EncoderOptions enc;enc.radius_m={.033,.033};enc.track_m=.287;enc.max_wheel_rad_s=30.;
@@ -84,6 +84,10 @@ int main(int argc,char** argv){
                 const bool wheel_fresh=wheel_stamp&&t-*wheel_stamp<=100000000;
                 const bool gyro_fresh=gyro_stamp&&t-*gyro_stamp<=100000000;
                 const bool flow_fresh=flow_stamp&&t-*flow_stamp<=250000000;
+                if(fallback!="strict"&&prior_stamp&&(!wheel_fresh||flow_fresh)){
+                    check(fusion.reset_source("constraint")==Status::ok,"retire stale fallback prior");
+                    prior_stamp.reset();
+                }
                 if(fallback!="strict"&&wheel_fresh&&!flow_fresh&&(!prior_stamp||t-*prior_stamp>=50000000)){
                     // Risk is an a priori maneuver heuristic, not fault attribution.
                     // No IMU/encoder discrepancy is used to select the bad source.
@@ -147,7 +151,7 @@ int main(int argc,char** argv){
                     }else risk=16.; // no justified low-risk derivative
                     prev_wheel_stamp=t;prev_v=m.value[0];prev_w=m.value[1];
                     status=fusion.submit(m);
-                    if(status==Status::ok){wheel_stamp=t;wheel_v=m.value[0];wheel_w=m.value[1];}
+                    if(status==Status::ok){wheel_stamp=t;wheel_w=m.value[1];}
                 }
             }else if(kind=="imu")status=fusion.submit({h,t,{},++seq[kind],{v0},{4e-8}});
             else status=fusion.submit({h,t,{},++seq[kind],{v0,v1},{.0025,0.,0.,.0025}});
