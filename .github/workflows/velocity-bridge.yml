@@ -1,0 +1,57 @@
+name: M11 actual inertial velocity bridge
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/velocity_bridge/**'
+      - 'replay/velocity_bridge.cpp'
+      - 'benchmark/bridge_anchors.py'
+      - 'benchmark/evaluate_bridge.py'
+      - '.github/workflows/velocity-bridge.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46551508213
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - name: Build bridge against pinned core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Compare IMU propagation and wheel speeds on identical physical recordings
+        run: |
+          mkdir -p results
+          sha256sum recording/raw.csv recording/raw.flow.jsonl recording/imu_full.csv recording/truth.jsonl recording/dropout.fault.json > results/inputs.sha256
+          python3 benchmark/bridge_anchors.py --flow recording/raw.flow.jsonl --dropout recording/dropout.fault.json --output results/anchors.csv
+          for attitude in ahrs gyro_coast; do
+            build/velocity_bridge recording/imu_full.csv results/anchors.csv "$attitude" "results/$attitude.predictions.jsonl"
+            python3 benchmark/evaluate_bridge.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.metrics.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bridge-${{ matrix.capture }}
+          path: results/
