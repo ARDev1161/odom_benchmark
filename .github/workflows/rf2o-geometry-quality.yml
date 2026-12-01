@@ -1,0 +1,63 @@
+name: M11 RF2O geometry quality
+on:
+  pull_request:
+    branches: [dev, feat/m11-clearpath-rf2o-sources]
+    paths:
+      - 'benchmark/rf2o_geometry_quality.py'
+      - 'benchmark/evaluate_rf2o_quality.py'
+      - 'benchmark/test_rf2o_geometry_quality.py'
+      - '.github/workflows/rf2o-geometry-quality.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  survey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, world: arena, artifact: clearpath-long-0}
+          - {robot: jackal, world: warehouse, artifact: clearpath-long-3}
+          - {robot: jackal, world: office, artifact: clearpath-long-4}
+          - {robot: jackal, world: outdoor, artifact: clearpath-long-6}
+          - {robot: ridgeback, world: arena, artifact: clearpath-long-8}
+          - {robot: ridgeback, world: warehouse, artifact: clearpath-long-11}
+          - {robot: ridgeback, world: office, artifact: clearpath-long-12}
+          - {robot: ridgeback, world: outdoor, artifact: clearpath-long-14}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46523732456
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46724403742
+          name: clearpath-rf2o-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: pairs
+      - name: Install pinned ROS and numerical dependencies
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
+          /usr/bin/python3 -m unittest discover -s benchmark -p test_rf2o_geometry_quality.py -v
+      - name: Compute geometric evidence without truth
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          /usr/bin/python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans
+          /usr/bin/python3 benchmark/rf2o_geometry_quality.py --scans scans --pairs pairs --output result
+      - name: Evaluator-only feature discrimination
+        run: /usr/bin/python3 benchmark/evaluate_rf2o_quality.py --recording capture/recording --pairs pairs --quality result --output result/survey.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rf2o-quality-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: result/
