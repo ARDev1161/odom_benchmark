@@ -19,7 +19,12 @@ def write(root,robot,world,route,seed):
     if not meta.get("pass") or not meta.get("file_sha256"):raise ValueError("failed or untracked capture")
     if "seed" in meta and meta["seed"]!=seed:raise ValueError("seed mismatch")
     if robot in ("jackal","ridgeback") and meta.get("robot")!=robot:raise ValueError("robot mismatch")
-    if robot=="x500" and not meta.get("transport",{}).get("continuous_imu_pass"):raise ValueError("X500 integrity")
+    if robot=="x500":
+        if not meta.get("transport",{}).get("continuous_imu_pass"):raise ValueError("X500 integrity")
+        if any(meta.get("flight",{}).get(k)!=v for k,v in (("seed",seed),("world",world),("route",route))):raise ValueError("X500 flight identity mismatch")
+    for name,expected in meta["file_sha256"].items():
+        f=(root/name).resolve()
+        if not f.is_relative_to(root.resolve()) or sha(f)!=expected:raise ValueError("capture hash mismatch: "+name)
     p=dict(schema=1,robot=robot,world=world,route=route,seed=seed,profile="nominal",
            route_revision=stable_id(dict(frame=c["frame"],geometry=geometry)),
            route_catalog_sha256=sha(Path(__file__).with_name("routes.json")),

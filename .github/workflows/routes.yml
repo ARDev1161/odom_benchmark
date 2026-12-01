@@ -7,7 +7,6 @@ on:
       - 'benchmark/test_routes.py'
       - 'benchmark/nav2_route.py'
       - 'robots/nav2/**'
-      - '.github/workflows/routes.yml'
   push:
     branches: [dev]
     paths:
@@ -16,7 +15,6 @@ on:
       - 'benchmark/record_tb3.py'
       - 'benchmark/run_tb3.sh'
       - 'robots/nav2/**'
-      - '.github/workflows/routes.yml'
   workflow_call:
     inputs:
       full:

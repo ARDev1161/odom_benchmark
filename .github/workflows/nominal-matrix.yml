@@ -4,6 +4,10 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/nominal-matrix.yml'
+      - '.github/workflows/routes.yml'
+      - '.github/workflows/clearpath-long.yml'
+      - '.github/workflows/x500-long.yml'
+      - 'benchmark/capture_provenance.py'
   workflow_dispatch:
     inputs:
       seed:

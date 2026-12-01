@@ -8,7 +8,6 @@ on:
       - 'benchmark/record_x500.py'
       - 'benchmark/setup_jazzy_pinned.sh'
       - 'benchmark/x500_route_metrics.py'
-      - '.github/workflows/x500-long.yml'
   workflow_call:
     inputs:
       full:
