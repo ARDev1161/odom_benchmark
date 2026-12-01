@@ -1,0 +1,98 @@
+name: M11 corrected Waffle IMU frame A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/imu-frame-fix.yml'
+      - 'replay/velocity_bridge.cpp'
+      - 'replay/slip_monitor.cpp'
+      - 'benchmark/turtlebot3.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched-replay:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46551508213
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46558353161
+          name: bridge-${{ matrix.capture }}
+          path: original
+      - name: Validate sensor frame in the actual recorded SDF
+        run: |
+          python3 -m unittest discover -s benchmark -p test_turtlebot3.py -v
+          PYTHONPATH=benchmark python3 - <<'PY'
+          from turtlebot3 import assert_imu_origin
+          import xml.etree.ElementTree as ET
+          robot=ET.parse("recording/world.sdf").find(".//model[@name='turtlebot3_waffle_pi']")
+          print("PINNED_IMU_ORIGIN",assert_imu_origin(robot))
+          PY
+      - name: Build corrected replays
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          for replay in slip velocity_bridge; do
+            cmake -S "replay/$replay" -B "build-$replay" -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+            cmake --build "build-$replay" --parallel 2
+          done
+      - name: Re-evaluate exactly the original anchors and sensors
+        run: |
+          mkdir -p results
+          build-slip/slip_monitor recording/raw.csv recording/imu_full.csv results/windows.jsonl
+          python3 benchmark/evaluate_slip.py --truth recording/truth.jsonl --windows results/windows.jsonl --commands recording/commands.json --output results/slip.json
+          for attitude in ahrs gyro_coast; do
+            build-velocity_bridge/velocity_bridge recording/imu_full.csv original/anchors.csv "$attitude" "results/$attitude.predictions.jsonl"
+            python3 benchmark/evaluate_bridge.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.metrics.json"
+            python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.pose.json"
+          done
+          PYTHONPATH=benchmark python3 - <<'PY'
+          import json
+          from evaluator import load
+          from evaluate_bridge_pose import scores
+          from pathlib import Path
+          for mode in ("ahrs","gyro_coast"):
+              def idx(p):
+                  return {(r["kind"],r["anchor_ns"],r["horizon_ns"]):r for r in load(p)}
+              before=idx(Path("original")/(mode+".pose.jsonl"))
+              after=idx(Path("results")/(mode+".pose.jsonl"))
+              assert before.keys()==after.keys()
+              report={}
+              for k in sorted(before):
+                  a,b=before[k],after[k]
+                  assert all(a[f]==b[f] for f in ("truth","wheel","wheel_gyro"))
+              for kind in ("rolling","dropout"):
+                  report[kind]={}
+                  for h in (100000000,250000000,500000000,1000000000,2000000000):
+                      keys=[k for k in before if k[0]==kind and k[2]==h]
+                      common=[k for k in keys if before[k]["bridge"] is not None and after[k]["bridge"] is not None and before[k]["truth"] is not None]
+                      report[kind][str(h)]=dict(requested=len(keys),common=len(common),
+                          before=scores([before[k] for k in common],"bridge"),after=scores([after[k] for k in common],"bridge"))
+              print("IMU_FRAME_FIX",mode,json.dumps(report,allow_nan=False),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: imu-frame-fix-${{ matrix.capture }}
+          path: results/

@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from flow_world import make
+from turtlebot3 import assert_imu_origin
 
 PROFILES={"dry":(1.,1.,1.),"low":(.10,1.,1.),"asymmetric":(1.,.08,1.)}
 def configure(root,profile):
     floor,left,right=PROFILES[profile]
     world=root.find("world")
     model=world.find("model[@name='turtlebot3_waffle_pi']")
+    assert_imu_origin(model)
     def friction(node,value):
         surface=node.find("surface")
         if surface is None:surface=ET.SubElement(node,"surface")
@@ -32,7 +34,7 @@ def configure(root,profile):
         friction(collisions[0],v)
     return dict(profile=profile,floor_mu=floor,left_mu=left,right_mu=right,
         treatment="SDF ODE friction parameters; verify actual contact slip from reference",
-        imu_mount_m=[-.032,0.,.068],wheel_radius_m=.033,track_m=.287,
+        imu_mount_m=[0.,0.,0.],wheel_radius_m=.033,track_m=.287,
         yaw_rotation_mount="identity")
 def main():
     p=argparse.ArgumentParser();p.add_argument("--upstream",type=Path,required=True)

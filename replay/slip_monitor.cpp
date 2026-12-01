@@ -56,7 +56,7 @@ int main(int argc,char** argv){
         check(s.stamp>0&&(imu.empty()||s.stamp>imu.back().stamp),"IMU order");
         if(s.valid){
             auto val=[&](int i){return std::stod(v[i]);};
-            Eigen::Vector3d f(val(3),val(4),val(5)),w(val(6),val(7),val(8)),alpha(val(9),val(10),val(11)),r(-.032,0.,.068);
+            Eigen::Vector3d f(val(3),val(4),val(5)),w(val(6),val(7),val(8)),alpha(val(9),val(10),val(11)),r(0.,0.,0.);
             Eigen::Quaterniond q(val(12),val(13),val(14),val(15)),coast(val(16),val(17),val(18),val(19));
             auto a=axle_linear_acceleration(f,w,alpha,r,q),b=axle_linear_acceleration(f,w,alpha,r,coast);
             // A planar yaw approximation is explicitly bounded by tilt.
