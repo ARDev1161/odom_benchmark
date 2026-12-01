@@ -49,7 +49,7 @@ def score(truth,estimates,stamp):
         key="missing" if i<0 or t-etimes[i]>100_000_000 else ("fresh" if estimates[i]["valid"] else "invalid")
         counts[key]+=1
     return dict(space="se2",estimate_samples=len(estimates),matched_valid_samples=0,
-                valid_samples_without_truth=sum(r["valid"] for r in estimates),
+                valid_samples_without_truth=sum(r["valid"] and interpolate(truth,times,r["stamp_ns"],100_000_000) is None for r in estimates),
                 truth_samples=len(truth),valid_fraction=counts["fresh"]/len(truth),
                 invalid_fraction=counts["invalid"]/len(truth),missing_fraction=counts["missing"]/len(truth),
                 ate_rmse_m=None,orientation_rmse_rad=None,max_error_m=None,
