@@ -12,7 +12,7 @@ from ahrs_probe import tilt
 from evaluator import load
 from evaluate_gnss_ahrs import enu
 
-def prepare(root,fix_path,out):
+def prepare(root,fix_path,out,recording=None):
     imu=load(root/"imu.jsonl")
     times=[r["stamp_ns"] for r in imu]
     if len(times)<50 or any(b<=a for a,b in zip(times,times[1:])):raise ValueError("IMU times")
@@ -20,8 +20,21 @@ def prepare(root,fix_path,out):
     if not np.isfinite(values).all():raise ValueError("nonfinite IMU")
     # Use only contiguous preflight samples, require near-gravity low angular
     # motion for 200ms. Known nominal spawn position and yaw are declared priors.
-    start=0;end=None
-    for i,t in enumerate(times):
+    start=0;end=None;ready=None
+    if recording is not None:
+        integrity=json.loads((recording/"capture-integrity.json").read_text())
+        if not integrity["continuous_imu_pass"]:raise ValueError("nominal capture integrity failed")
+        ready=integrity["ready_imu_stamp_ns"]
+        j=bisect.bisect_left(times,ready)
+        if j==len(times) or times[j]!=ready:raise ValueError("readiness stamp absent from raw IMU")
+        start=bisect.bisect_left(times,ready-300_000_000)
+        end=j
+        if times[end]-times[start]<200_000_000 or any(b-a>50_000_000 for a,b in zip(times[start:end],times[start+1:end+1])):
+            raise ValueError("preflight continuity")
+        window=values[start:end+1]
+        if np.max(np.abs(np.linalg.norm(window[:,:3],axis=1)-9.8))>=.25 or np.max(np.linalg.norm(window[:,3:],axis=1))>=.08:
+            raise ValueError("preflight stationarity")
+    for i,t in enumerate(times) if ready is None else ():
         if t-times[0]>2_000_000_000:break
         good=abs(np.linalg.norm(values[i,:3])-9.8)<.25 and np.linalg.norm(values[i,3:])<.08
         if not good or i and t-times[i-1]>50_000_000:start=i+1;continue
@@ -67,12 +80,12 @@ def prepare(root,fix_path,out):
             if t in fixes and fixes[t] is not None:
                 f.write(" ".join(map(str,["gps",t,*fixes[t]]))+"\n")
             prev=t
-    meta=dict(initial_stamp_ns=initial,initial_quat_xyzw=q.tolist(),prior="nominal spawn [0,0,.24], yaw 0, gravity tilt",
+    meta=dict(initial_stamp_ns=initial,recorder_ready_stamp_ns=ready,initial_quat_xyzw=q.tolist(),prior="nominal spawn [0,0,.24], yaw 0, gravity tilt",
               interval_model="offline piecewise-linear interpolation, no gap bridging",gap_events=gaps,
               gps_valid=sum(v is not None for v in fixes.values()),gps_no_fix=sum(v is None for v in fixes.values()),
               covariance="conditional injected GNSS, provisional IMU densities; not calibrated")
     (out/"normalization.json").write_text(json.dumps(meta,indent=2)+"\n")
     print("INERTIAL_NORMALIZED",json.dumps(meta),flush=True)
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--root",type=Path,required=True);p.add_argument("--fix",type=Path,required=True);p.add_argument("--output",type=Path,required=True);a=p.parse_args()
-    prepare(a.root,a.fix,a.output)
+    p=argparse.ArgumentParser();p.add_argument("--root",type=Path,required=True);p.add_argument("--fix",type=Path,required=True);p.add_argument("--output",type=Path,required=True);p.add_argument("--recording",type=Path);a=p.parse_args()
+    prepare(a.root,a.fix,a.output,a.recording)

@@ -6,6 +6,7 @@ on:
       - 'benchmark/fly_x500.py'
       - 'benchmark/run_x500.sh'
       - 'benchmark/record_x500.py'
+      - 'benchmark/setup_jazzy_pinned.sh'
       - 'benchmark/x500_route_metrics.py'
       - '.github/workflows/x500-long.yml'
   workflow_dispatch:
@@ -38,9 +39,8 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Configure pinned ROS Jazzy apt source
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install pinned SITL prerequisites and ROS Gazebo Harmonic
         run: |
           sudo apt-get update
@@ -50,6 +50,7 @@ jobs:
           .mavsdk/bin/pip install mavsdk==3.10.2
       - name: Build actual PX4 SITL with Gazebo bridge
         run: |
+          set -eo pipefail
           source /opt/ros/jazzy/setup.bash
           export GZ_DISTRO=harmonic
           cd upstream/px4
