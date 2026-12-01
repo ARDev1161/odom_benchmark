@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import time
 from pathlib import Path
 import rclpy
@@ -39,6 +40,9 @@ def main():
     p.add_argument("--output",type=Path,required=True);p.add_argument("--seconds",type=float,default=10.)
     p.add_argument("--route-mode",action="store_true");p.add_argument("--seed",type=int,default=0)
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+    lateral_sign=int(os.environ.get("M11_RIDGEBACK_LATERAL_SIGN","1"))
+    if lateral_sign not in (-1,1) or (lateral_sign==-1 and (a.robot!="ridgeback" or a.route_mode)):
+        raise ValueError("lateral sign only for short Ridgeback simulation")
     namespace="j100_0000" if a.robot=="jackal" else "r100_0000"
     model=namespace+"/robot"
     rclpy.init();node=rclpy.create_node("clearpath_capture")
@@ -93,7 +97,7 @@ def main():
             elapsed=(state["clock"]-state["start"])/NS
             cmd=TwistStamped();cmd.header.stamp.sec=state["clock"]//NS;cmd.header.stamp.nanosec=state["clock"]%NS
             if elapsed<a.seconds-1:
-                if a.robot=="ridgeback":cmd.twist.linear.y=.15
+                if a.robot=="ridgeback":cmd.twist.linear.y=.15*lateral_sign
                 else:cmd.twist.linear.x=.2;cmd.twist.angular.z=.12
             pub.publish(cmd)
             if elapsed>=a.seconds:end=True;break
@@ -110,7 +114,9 @@ def main():
         wheels=sum(abs(x[1]-x[0])>.1 for x in joints.values())
         report={"robot":a.robot,"route_mode":a.route_mode,"seed":a.seed,"completed":end,"selected":selected,"counts":counts,"frames":{k:sorted(v) for k,v in frames.items()},
                 "truth_names":sorted(truth_names),"truth_samples":len(truth),"dx_m":dx,"dy_m":dy,"displacement_m":distance,
-                "wheel_joints_changed":wheels,"discovered_topics":topics,"wall_s":time.monotonic()-started}
+                "wheel_joints_changed":wheels,"discovered_topics":topics,"wall_s":time.monotonic()-started,
+                "motion_start_ns":state["start"],"motion_end_ns":state["clock"],
+                "lateral_sign":lateral_sign if a.robot=="ridgeback" and not a.route_mode else None}
         report["pass"]=end and len(motion)>20 and distance>.25 and wheels>=4 and bool(counts) and min(counts.values())>=5 and (a.robot!="ridgeback" or abs(dy)>.25)
         traveled=sum(math.dist(x["xyz"][:2],y["xyz"][:2]) for x,y in zip(motion,motion[1:]))
         report["travel_m"]=traveled

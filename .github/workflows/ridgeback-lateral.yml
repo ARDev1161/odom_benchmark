@@ -1,0 +1,44 @@
+name: M11 Ridgeback lateral motion
+on:
+  pull_request:
+    branches: [dev, feat/m11-clearpath-wheel-kinematics]
+    paths:
+      - 'benchmark/ridgeback_lateral_check.py'
+      - 'benchmark/test_ridgeback_lateral_check.py'
+      - '.github/workflows/ridgeback-lateral.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lateral:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        sign: [-1, 1]
+        seed: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_ridgeback_lateral_check.py -v
+      - name: Install official simulator
+        run: |
+          mkdir -p result
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-yaml
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+      - name: Actual signed lateral capture
+        env:
+          SEED: ${{ matrix.seed }}
+          M11_RIDGEBACK_LATERAL_SIGN: ${{ matrix.sign }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_clearpath.sh ridgeback calibration_arena result/recording "" "$SEED"
+          python3 benchmark/ridgeback_lateral_check.py produce --recording result/recording --output result/evaluation
+          python3 benchmark/ridgeback_lateral_check.py evaluate --recording result/recording --output result/evaluation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ridgeback-lateral-${{ matrix.sign }}-seed-${{ matrix.seed }}
+          path: result/
