@@ -34,9 +34,8 @@ jobs:
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
           path: upstream/kalman
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Install pinned ROS repository
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install Gazebo and OpenCV
         run: |
           sudo apt-get update
@@ -57,6 +56,7 @@ jobs:
           cmake --build build-flow --target flow_replay -j2
       - name: All eight physical masks on identical data
         run: |
+          set -o pipefail
           mkdir -p flow-output/replay
           for backend in mherb.ekf mherb.ukf; do
             for mask in all wheel imu flow wheel_imu wheel_flow imu_flow none; do
