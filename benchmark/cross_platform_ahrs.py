@@ -7,13 +7,14 @@ conjugation by the mount; it is not a full rotation-error metric.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 from pathlib import Path
 import statistics
 import numpy as np
 from evaluator import load,validate,interpolate
-from ahrs_probe import run,mul,conj,unit,rotate
+from ahrs_probe import mul,conj,unit,rotate
 
 MODES={"legacy":{}, "planar":{"planar_gravity_gate":True},
        "settled":{"settled_initialization":True},
@@ -57,10 +58,10 @@ def angle(q):
     return 2*math.acos(min(1.,abs(float(unit(q)[0]))))
 def rmse(values):
     return math.sqrt(statistics.fmean(v*v for v in values)) if values else None
-def compare(raw,truth,parallel_verified):
+def compare(raw,truth,parallel_verified,observer):
     validate(truth,True);times=[r["stamp_ns"] for r in truth]
     # No evaluator data used when generating attitude.
-    outputs={m:list(run(raw,**kw)) for m,kw in MODES.items()}
+    outputs={m:list(observer(raw,**kw)) for m,kw in MODES.items()}
     matched={r["stamp_ns"]:interpolate(truth,times,r["stamp_ns"],100_000_000) for r in raw}
     report={};paired={};all_indices={}
     for mode,rows in outputs.items():
@@ -99,10 +100,14 @@ def compare(raw,truth,parallel_verified):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--recording",type=Path,required=True);p.add_argument("--robot",choices=("jackal","ridgeback","x500"),required=True)
+    p.add_argument("--candidate",type=Path,required=True,help="exact external candidate ahrs_probe.py")
     p.add_argument("--output",type=Path,required=True);a=p.parse_args()
+    spec=importlib.util.spec_from_file_location("m11_candidate_ahrs",a.candidate)
+    if spec is None or spec.loader is None:raise ValueError("candidate module")
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     raw,source=extract(a.recording,a.robot)
     truth=load(a.recording/"truth.jsonl")
-    result=dict(robot=a.robot,source=source,**compare(raw,truth,a.robot=="x500"))
+    result=dict(robot=a.robot,source=source,candidate_sha256=hashlib.sha256(a.candidate.read_bytes()).hexdigest(),**compare(raw,truth,a.robot=="x500",module.run))
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
     print("CROSS_PLATFORM_AHRS",json.dumps({k:v for k,v in result.items() if k!="source"},allow_nan=False),flush=True)

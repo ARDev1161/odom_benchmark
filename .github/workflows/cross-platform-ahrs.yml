@@ -48,7 +48,6 @@ jobs:
       - run: |
           bash benchmark/setup_jazzy_pinned.sh
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
-          cp upstream/settled/benchmark/ahrs_probe.py benchmark/
           python3 -m unittest discover -s benchmark -p test_cross_platform_ahrs.py -v
       - name: Evaluate unchanged raw observations on independent platforms
         env:
@@ -57,7 +56,7 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           root=capture/recording
           if [[ "$ROBOT" == x500 ]]; then root=capture; fi
-          python3 benchmark/cross_platform_ahrs.py --recording "$root" --robot "$ROBOT" --output results/metrics.json
+          python3 benchmark/cross_platform_ahrs.py --recording "$root" --robot "$ROBOT" --candidate upstream/settled/benchmark/ahrs_probe.py --output results/metrics.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
