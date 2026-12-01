@@ -1,7 +1,7 @@
 import math
 import unittest
 from clearpath_replay_events import average_twist
-from run_clearpath_replay_matrix import masks,aligned_truth
+from run_clearpath_replay_matrix import masks,aligned_truth,score
 
 class ReplayTests(unittest.TestCase):
     def test_twist_log(self):
@@ -28,4 +28,11 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(r[0]["xyz"],[0,0,0])
         for a,b in zip(r[1]["xyz"],[1,0,0]):self.assertAlmostEqual(a,b)
         self.assertEqual(aligned_truth(truth,0),truth)
+    def test_initial_truth_unavailable(self):
+        truth=[dict(stamp_ns=t,xyz=[0,0,0],quat_xyzw=[0,0,0,1]) for t in (100,200,300)]
+        est=[dict(stamp_ns=t,valid=True,xyz=[0,0,0],quat_xyzw=[0,0,0,1]) for t in (50,100,200,300)]
+        r=score(truth,est,50)
+        self.assertIsNone(r["ate_rmse_m"])
+        self.assertEqual(r["valid_fraction"],1.)
+        self.assertEqual(r["absolute_gauge_status"],"initial_truth_unavailable")
 if __name__=="__main__":unittest.main()
