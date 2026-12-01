@@ -1,0 +1,72 @@
+name: M11 differential fallback A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'replay/fallback/**'
+      - 'replay/fallback_replay.cpp'
+      - 'benchmark/compare_fallback.py'
+      - '.github/workflows/fallback-ab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: [0,1,2,3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 3c89a44ca0c7ff108b8a72e34ddc12c18051b0e3
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46494636972
+          name: actual-optical-flow-long-${{ matrix.index }}
+          path: recording
+      - name: Build patched libodom
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/fallback -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Compare strict and modeled fallback on identical measurements
+        run: |
+          mkdir -p results
+          cp recording/route-result.json results/
+          sha256sum recording/raw.csv recording/truth.jsonl > results/inputs.sha256
+          for profile in nominal wheel_scale imu_bias flow_bias wheel_outage imu_outage flow_outage all_outage wheel_noise imu_noise flow_noise; do
+            python3 benchmark/planar_faults.py --input recording/raw.csv --output "results/$profile.csv" --profile "$profile" --seed 0
+            for backend in mherb.ekf mherb.ukf; do
+              d="results/$profile/$backend"
+              mkdir -p "$d"
+              for fallback in strict soft maneuver; do
+                build/fallback_replay "results/$profile.csv" all "$backend" "$d/$fallback.jsonl" adaptive "$fallback" | tee "$d/$fallback.summary.txt"
+                python3 benchmark/evaluate_planar_faults.py --truth recording/truth.jsonl --estimates "$d/$fallback.jsonl" --fault "results/$profile.fault.json" --output "$d/$fallback.metrics.json"
+              done
+            done
+            rm "results/$profile.csv"
+          done
+          python3 benchmark/compare_fallback.py --root results --truth recording/truth.jsonl
+          find results -name '*.jsonl' -exec gzip {} +
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fallback-ab-${{ matrix.index }}
+          path: results/

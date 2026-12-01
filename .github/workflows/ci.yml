@@ -69,6 +69,11 @@ jobs:
             build-rf2o/rf2o_pair_survey "$d/scans.txt" "$d/rf2o-pairs.csv" > "$d/rf2o.log" 2>&1
             python3 benchmark/rf2o_metrics.py --truth "$d/truth.jsonl" --pairs "$d/rf2o-pairs.csv" --output "$d/rf2o-metrics.json"
           done
+          for world in calibration_arena warehouse office outdoor_course; do
+            for file in raw.csv truth.jsonl scans.txt rf2o-pairs.csv rf2o-metrics.json; do
+              test -s "probe-output/turtlebot3/$world/$file" || { echo "::error::Missing capture output: $world/$file"; exit 1; }
+            done
+          done
           python3 benchmark/summarize_recordings.py --root probe-output/turtlebot3 --output probe-output/turtlebot3-summary.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -105,7 +110,18 @@ jobs:
           cmake --build build-replay --target replay -j2
       - name: Actual wheel/IMU ablation in EKF and UKF
         run: |
+          set -eo pipefail
           mkdir -p replay-output
+          for world in calibration_arena warehouse office outdoor_course; do
+            for file in raw.csv truth.jsonl; do
+              input="data/turtlebot3/$world/$file"
+              if ! test -s "$input"; then
+                echo "::error::Missing or empty capture input: $input"
+                find data -maxdepth 4 -type f -printf '%p %s bytes\n' | sort
+                exit 1
+              fi
+            done
+          done
           for world in calibration_arena warehouse office outdoor_course; do
             for backend in mherb.ekf mherb.ukf; do
               for mask in all wheel imu none; do
