@@ -1,0 +1,78 @@
+name: M11 phase-specific camera blackout matrix
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/phase_blackout_anchors.py'
+      - 'benchmark/evaluate_phase_blackout.py'
+      - 'benchmark/test_phase_blackout_anchors.py'
+      - '.github/workflows/phase-blackout.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46566845054
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46569415661
+          name: bridge-${{ matrix.capture }}
+          path: baseline
+      - run: |
+          python3 -m unittest discover -s benchmark -p test_phase_blackout_anchors.py -v
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Evaluate fixed outages at each maneuver transition and interior
+        run: |
+          mkdir -p results
+          python3 benchmark/phase_blackout_anchors.py --flow recording/raw.flow.jsonl --commands recording/commands.json --output results/anchors.csv --schedule results/schedule.json
+          for mode in ahrs gyro_coast; do
+            build/velocity_bridge baseline/imu_full.csv results/anchors.csv "$mode" "results/$mode.predictions.jsonl"
+            python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$mode.predictions.jsonl" --output "results/$mode.pose.json"
+          done
+          python3 benchmark/evaluate_phase_blackout.py --recording recording --results results --output results/phase-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blackout-${{ matrix.capture }}
+          path: results/
+  aggregate:
+    needs: compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blackout-*
+          path: collected
+      - run: |
+          mkdir -p pooled
+          python3 benchmark/evaluate_phase_blackout.py --root collected --output pooled/phase-summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackout-pooled
+          path: pooled/

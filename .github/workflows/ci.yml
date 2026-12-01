@@ -27,11 +27,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Install pinned ROS repository
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install Gazebo and Mesa on native runner
         run: |
+          set -o pipefail
           mkdir -p probe-output
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update 2>&1 | tee probe-output/apt-update.log
           sudo apt-get install -y --no-install-recommends libeigen3-dev ros-jazzy-nav-msgs ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosgraph-msgs ros-jazzy-rosbag2-storage-mcap ros-jazzy-rosbag2-py ros-jazzy-tf2-msgs libgl1-mesa-dri libegl-mesa0 mesa-utils 2>&1 | tee probe-output/apt-install.log
