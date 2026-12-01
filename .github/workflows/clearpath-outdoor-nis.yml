@@ -1,0 +1,74 @@
+name: M11 Clearpath outdoor NIS
+on:
+  pull_request:
+    branches: [dev, feat/m11-clearpath-multisource-replay]
+    paths:
+      - 'benchmark/historical_clearpath_events.py'
+      - '.github/workflows/clearpath-outdoor-nis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, world: arena, artifact: clearpath-long-0}
+          - {robot: jackal, world: outdoor, artifact: clearpath-long-6}
+          - {robot: ridgeback, world: arena, artifact: clearpath-long-8}
+          - {robot: ridgeback, world: outdoor, artifact: clearpath-long-14}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46523732456
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46708344291
+          name: wheel-kinematics-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: wheel
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46724403742
+          name: clearpath-rf2o-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: pairs
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned libodom and install bag clock reader
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Assemble wheel and lidar observations without truth
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/historical_clearpath_events.py --recording capture/recording --wheel wheel --pairs pairs --output result/events
+      - name: Actual replay and evaluator-only comparison
+        run: |
+          python3 benchmark/run_clearpath_replay_matrix.py --recording capture/recording --events result/events --executable build-replay/clearpath_replay --output result/replay
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-outdoor-nis-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: result/
