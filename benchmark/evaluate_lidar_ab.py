@@ -45,7 +45,7 @@ def main():
         u=interpolate(truth,ts,lo,100_000_000);v=interpolate(truth,ts,hi,100_000_000)
         if u is None or v is None:continue
         dt=(hi-lo)/1e9
-        ref=delta(u,v);e={}
+        ref=axle(delta(u,v));e={}
         for k,d in z.items():
             e[k]=twist(d,dt)-twist(ref,dt);e[k][2]=wrap(d[2]-ref[2])/dt
             if not np.isfinite(e[k]).all():raise ValueError("nonfinite error")
