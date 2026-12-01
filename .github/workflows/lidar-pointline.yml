@@ -6,6 +6,7 @@ on:
       - 'benchmark/lidar_pointline.py'
       - 'benchmark/test_lidar_pointline.py'
       - 'benchmark/evaluate_lidar_ab.py'
+      - 'benchmark/audit_scan_consistency.py'
       - 'benchmark/setup_jazzy_pinned.sh'
       - '.github/workflows/lidar-pointline.yml'
   workflow_dispatch:
@@ -54,6 +55,7 @@ jobs:
           python3 benchmark/export_scans.py --bag recording/sensors --output recording/scans.txt
           sha256sum recording/scans.txt "prior/nav2-route-$INDEX/pairs.csv" recording/truth.jsonl > results/inputs.sha256
           python3 benchmark/lidar_pointline.py --scans recording/scans.txt --output results/pointline.jsonl
+          python3 benchmark/audit_scan_consistency.py --scans recording/scans.txt --truth recording/truth.jsonl --output results/scan_consistency.json
           python3 benchmark/evaluate_lidar_ab.py --scans recording/scans.txt --rf2o "prior/nav2-route-$INDEX/pairs.csv" --pointline results/pointline.jsonl --truth recording/truth.jsonl --output results/comparison.json
       - uses: actions/upload-artifact@v4
         if: always()
