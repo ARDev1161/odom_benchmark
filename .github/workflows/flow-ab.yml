@@ -1,0 +1,47 @@
+name: M11 actual optical flow A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/optical_flow_candidate.py'
+      - 'benchmark/flow_ab.py'
+      - 'benchmark/test_optical_flow_candidate.py'
+      - '.github/workflows/flow-ab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: [0,1,2,3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-opencv python3-numpy
+          python3 -m unittest discover -s benchmark -p test_optical_flow_candidate.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46494636972
+          name: actual-optical-flow-long-${{ matrix.index }}
+          path: recording
+      - name: Evaluate on same actual images and truth
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/flow_ab.py --bag recording/sensors --truth recording/truth.jsonl --output results
+          cp recording/route-result.json results/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flow-ab-${{ matrix.index }}
+          path: results/
