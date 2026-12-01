@@ -1,6 +1,7 @@
 // Prediction experiment only: no truth, wheel, command or fusion correction input.
 #include "odom/inertial_velocity_bridge.hpp"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -13,6 +14,19 @@ std::vector<std::string> fields(const std::string& line){
     std::vector<std::string> v;std::istringstream in(line);std::string s;
     while(std::getline(in,s,','))v.push_back(s);
     return v;
+}
+Eigen::Vector2d anchor_velocity(const VelocityBridgePrediction& p){
+    const double c=std::cos(p.relative_yaw_rad),s=std::sin(p.relative_yaw_rad);
+    return {c*p.body_velocity.x()-s*p.body_velocity.y(),s*p.body_velocity.x()+c*p.body_velocity.y()};
+}
+// Diagnostic displacement uses the actual integration grid, never truth.
+bool step(InertialVelocityBridge& bridge,Eigen::Vector2d& position,const AxleImuSample& sample){
+    auto a=bridge.prediction();
+    if(!a||!a->usable||!bridge.advance(sample))return false;
+    auto b=bridge.prediction();
+    if(!b||!b->usable)return false;
+    position+=.5*((b->stamp-a->stamp)*1e-9)*(anchor_velocity(*a)+anchor_velocity(*b));
+    return position.allFinite();
 }
 struct Raw {Stamp stamp{};int epoch{};std::optional<AxleImuSample> sample;};
 AxleImuSample interp(const AxleImuSample& a,const AxleImuSample& b,Stamp t){
@@ -63,30 +77,32 @@ int main(int argc,char** argv){
         auto next=right;
         if(next!=samples.end()&&next->stamp==a.stamp)++next;
         Stamp previous=a.stamp;
+        Eigen::Vector2d position=Eigen::Vector2d::Zero();
         for(auto h:horizons){
             const Stamp target=a.stamp+h;
             // Propagate through every intervening sample. Interpolate target
             // only with an observed right bracket and preserve its availability.
             while(ok&&next!=samples.end()&&next->stamp<=target){
                 if(!next->sample||next->epoch!=epoch){ok=false;break;}
-                ok=bridge.advance(*next->sample);previous=next->stamp;++next;
+                ok=step(bridge,position,*next->sample);previous=next->stamp;++next;
             }
             // A copy is used for interpolated reporting; never feed an artificial
             // endpoint back into the ongoing actual-sample integration.
-            auto report=bridge;Stamp available=previous;
+            auto report=bridge;auto report_position=position;Stamp available=previous;
             bool ready=ok;
             if(ready&&previous<target){
                 if(next==samples.end()||next==samples.begin()||!next->sample||!(next-1)->sample||
                    next->epoch!=epoch||(next-1)->epoch!=epoch||next->stamp-(next-1)->stamp>20000000||
                    (next-1)->stamp!=previous)ready=false;
-                else {ready=report.advance(interp(*(next-1)->sample,*next->sample,target));available=next->stamp;}
+                else {ready=step(report,report_position,interp(*(next-1)->sample,*next->sample,target));available=next->stamp;}
             }
             auto pred=report.prediction();ready=ready&&pred&&pred->usable&&pred->stamp==target;
             ++count;valid+=ready;
             out<<"{\"kind\":\""<<v[0]<<"\",\"anchor_ns\":"<<a.stamp<<",\"stamp_ns\":"<<target
                <<",\"horizon_ns\":"<<h<<",\"valid\":"<<ready<<",\"anchor_vx\":"<<a.body_velocity.x()<<",\"anchor_vy\":"<<a.body_velocity.y();
             if(ready)out<<",\"available_ns\":"<<available<<",\"vx\":"<<pred->body_velocity.x()<<",\"vy\":"<<pred->body_velocity.y()
-                <<",\"error_budget_m_s\":"<<pred->velocity_error_m_s;
+                <<",\"error_budget_m_s\":"<<pred->velocity_error_m_s
+                <<",\"dx_m\":"<<report_position.x()<<",\"dy_m\":"<<report_position.y()<<",\"dyaw_rad\":"<<pred->relative_yaw_rad;
             out<<"}\n";
         }
     }

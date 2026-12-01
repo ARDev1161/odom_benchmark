@@ -7,6 +7,10 @@ on:
       - 'replay/velocity_bridge.cpp'
       - 'benchmark/bridge_anchors.py'
       - 'benchmark/evaluate_bridge.py'
+      - 'benchmark/aggregate_bridge.py'
+      - 'benchmark/test_aggregate_bridge.py'
+      - 'benchmark/evaluate_bridge_pose.py'
+      - 'benchmark/test_bridge_pose.py'
       - '.github/workflows/velocity-bridge.yml'
   workflow_dispatch:
 permissions:
@@ -18,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0]
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -49,9 +53,31 @@ jobs:
           for attitude in ahrs gyro_coast; do
             build/velocity_bridge recording/imu_full.csv results/anchors.csv "$attitude" "results/$attitude.predictions.jsonl"
             python3 benchmark/evaluate_bridge.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.metrics.json"
+            python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$attitude.predictions.jsonl" --output "results/$attitude.pose.json"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bridge-${{ matrix.capture }}
           path: results/
+
+  aggregate:
+    needs: compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bridge-*
+          path: collected
+      - name: Validate paired support and aggregate all six captures
+        run: |
+          python3 -m unittest discover -s benchmark -p test_aggregate_bridge.py -v
+          python3 -m unittest discover -s benchmark -p test_bridge_pose.py -v
+          mkdir -p pooled
+          python3 benchmark/aggregate_bridge.py --root collected --output pooled/bridge-comparison.json
+          python3 benchmark/evaluate_bridge_pose.py --root collected --output pooled/pose-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-pooled-comparison
+          path: pooled/
