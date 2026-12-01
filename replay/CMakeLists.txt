@@ -25,3 +25,6 @@ if(LIBODOM_WITH_INERTIAL_MOTION)
   add_executable(inertial_replay inertial_replay.cpp)
   target_link_libraries(inertial_replay PRIVATE odom::inertial_motion Eigen3::Eigen)
 endif()
+
+add_executable(clearpath_replay clearpath_replay.cpp)
+target_link_libraries(clearpath_replay PRIVATE odom::odom odom::mherb odom::mherb_ukf)
