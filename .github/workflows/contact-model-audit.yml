@@ -47,7 +47,7 @@ jobs:
           s=p.read_text()
           needle='python3 benchmark/slip_world.py --upstream "$upstream" --output "$out/world.sdf" --profile "$profile" --seed "$seed"'
           assert s.count(needle)==1
-          s=s.replace(needle,needle+'\npython3 benchmark/diagnose_contact_model.py --world "$out/world.sdf" --control "$CONTROL"')
+          s=s.replace(needle,needle+' --legacy-unlimited\npython3 benchmark/diagnose_contact_model.py --world "$out/world.sdf" --control "$CONTROL"')
           Path("benchmark/run_slip_control.sh").write_text(s)
           PY
           bash -n benchmark/run_slip_control.sh
