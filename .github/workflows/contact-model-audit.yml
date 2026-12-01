@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        control: [original, wheel_inertia, caster_inertia, caster_friction, wheel_and_caster_inertia]
+        control: [original, wheel_inertia, caster_inertia, caster_friction, wheel_and_caster_inertia, angular_accel_limit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

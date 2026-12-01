@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-CONTROLS=("original","wheel_inertia","caster_inertia","caster_friction","wheel_and_caster_inertia")
+CONTROLS=("original","wheel_inertia","caster_inertia","caster_friction","wheel_and_caster_inertia","angular_accel_limit")
 
 def moments(link):
     i=link.find("inertial")
@@ -68,7 +68,13 @@ def apply(root, control):
         report[caster.get("name")]=dict(mass_kg=m,radius_m=r,before=before,after=moments(caster),
             uniform_sphere_reference=uniform,original_inertia_ratio=before["izz"]/uniform,
             caster_mu_override=.01 if control=="caster_friction" else None)
-    return dict(control=control,links=report,
+    drive=model.find("plugin[@name='gz::sim::systems::DiffDrive']")
+    if drive is None:raise ValueError("missing pinned drive")
+    if control=="angular_accel_limit":
+        for tag,value in (("max_angular_acceleration",2.),("min_angular_acceleration",-2.)):
+            if drive.find(tag) is not None:raise ValueError("unexpected existing angular limit")
+            ET.SubElement(drive,tag).text=str(value)
+    return dict(control=control,links=report,angular_acceleration_limit_rad_s2=2. if control=="angular_accel_limit" else None,
         scope="controlled model sensitivity, not hardware calibration or production change")
 
 def main():
