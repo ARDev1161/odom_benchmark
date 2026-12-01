@@ -15,7 +15,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s benchmark -p 'test_*.py' -v
+      - name: Install numerical test dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-numpy
+      - run: /usr/bin/python3 -m unittest discover -s benchmark -p 'test_*.py' -v
       - run: python3 benchmark/matrix.py --seeds 5 --mode exhaustive --output plan-output/matrix.json
       - run: python3 benchmark/route_matrix.py --seeds 5 --include-variants --output plan-output/route-matrix.json
       - run: python3 benchmark/worlds.py --output plan-output/worlds
