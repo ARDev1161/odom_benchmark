@@ -53,7 +53,7 @@ int main(int argc,char** argv){
             Eigen::Vector3d f(val(3),val(4),val(5)),w(val(6),val(7),val(8)),alpha(val(9),val(10),val(11));
             const int i=mode=="ahrs"?12:16;
             Eigen::Quaterniond q(val(i),val(i+1),val(i+2),val(i+3));
-            const auto a=axle_linear_acceleration(f,w,alpha,{- .032,0.,.068},q);
+            const auto a=axle_linear_acceleration(f,w,alpha,{0.,0.,0.},q);
             if(a&&(q*Eigen::Vector3d::UnitZ()).z()>.9848)
                 r.sample=AxleImuSample{r.stamp,a->x(),a->y(),w.z()};
         }

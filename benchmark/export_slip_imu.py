@@ -47,7 +47,7 @@ def export(bag,out):
             w.writerow([t,int(valid),att["epoch"],*a,*g,*alpha,*q,*(coast if coast is not None else np.zeros(4))])
             valid_count+=valid;prev=row;epoch=att["epoch"]
     meta=dict(samples=len(raw),valid=valid_count,orientation_msg_used=False,truth_input=False,
-              lever_arm_m=[-.032,0.,.068],angular_acceleration="causal backward difference; noise-sensitive",
+              lever_arm_m=[0.,0.,0.],angular_acceleration="causal backward difference; noise-sensitive",
               attitude="relative yaw, raw gyro and accel; coast comparison resets at gaps")
     out.with_suffix(".json").write_text(json.dumps(meta,indent=2)+"\n")
     print("SLIP_IMU_EXPORT",json.dumps(meta),flush=True)

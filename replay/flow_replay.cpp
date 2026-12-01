@@ -19,7 +19,8 @@ struct Frames final : ITransformProvider {
         if(p!="base")return {};
         Transform t;
         if(c=="base")return t;
-        if(c=="imu"){t.translation={-.032,0.,.068};return t;}
+        // Pinned Waffle Pi: IMU sensor/link pose, not its fixed joint pose.
+        if(c=="imu")return t;
         if(c=="flow"){t.translation={.17,0.,.09};return t;}
         return {};
     }

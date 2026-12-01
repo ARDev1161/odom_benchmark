@@ -9,6 +9,35 @@ from worlds import NAMES, build
 REVISION="45633014a14e8f438495b532a723e4ad45cbbd31"
 MODEL_PATH="turtlebot3_gazebo/models/turtlebot3_waffle_pi/model.sdf"
 
+def assert_imu_origin(model):
+    """Check the pinned model's actual sensor pose, not the joint anchor.
+
+    Default link pose is model-relative; sensor pose is link-relative.
+    An SDF joint pose is child-link-relative and does not locate the sensor.
+    Fail closed on a changed frame/pose instead of guessing a lever arm.
+    """
+    for link_name in ("base_footprint", "base_link", "imu_link"):
+        link=model.find(f"link[@name='{link_name}']")
+        if link is None:
+            raise ValueError("missing pinned frame "+link_name)
+        node=link.find("pose")
+        if node is not None and (node.get("relative_to") or
+                [float(x) for x in node.text.split()] != [0.]*6):
+            raise ValueError("changed pinned frame "+link_name)
+    imu=model.find("link[@name='imu_link']/sensor[@name='tb3_imu']")
+    if imu is None or imu.get("type")!="imu":
+        raise ValueError("missing pinned IMU sensor")
+    node=imu.find("pose")
+    if node is not None and (node.get("relative_to") or
+            [float(x) for x in node.text.split()] != [0.]*6):
+        raise ValueError("changed pinned IMU pose")
+    joint=model.find("joint[@name='imu_joint']")
+    if (joint is None or joint.get("type")!="fixed" or
+            joint.findtext("parent")!="base_link" or joint.findtext("child")!="imu_link"):
+        raise ValueError("changed pinned IMU joint")
+    return (0.,0.,0.)
+
+
 def compose(name, model_file):
     root=ET.fromstring(build(name))
     world=root.find("world")
