@@ -1,9 +1,29 @@
-# M11 roadmap
-- M11.01 hosted feasibility PASS on exact PR #1 020cd77: CI 46426009434, actual camera/scan/IMU/clock, first official TurtleBot3 moving record 0.963 m in 10.14 sim s; 507 truth, 5072 joints, 2029 IMU, 102 scans, 288 images. Merged dev a31938b. Integrated dev CI pending. Container apt mirrors failed; native runner works.
-- M11.02 IN PROGRESS: preliminary manifests and generated maps, 14 structural/evaluator tests passed on staging. Waffle Pi pinned model and first arena route PASS; expand actual recording to all four worlds in PR #2. Other robot assets, routes and bridges pending.
-- M11.03 IN PROGRESS: deterministic physical ablation matrix, basic evaluator. Real recorder, replay adapter, fault injector and estimator integration pending.
-- M11.04 TODO: every robot on every map, all compatible source masks; 80 recordings/1200 evaluations planned for initial five seeds, not measured.
-- M11.05 TODO: faults, paired statistics and performance, RPE, covariance/validity/trust diagnostics.
-- M11.06 TODO: owner reviews actual results; no M12 or release automatically.
+# M11 roadmap — audit checkpoint 2026-12-01
 
-Exact core dev 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35; ROS dev cd1cf44b2fee76aa106811ba4cdcdac9ed9000f5. Initial source snapshot staging c2da0432008004dfabf6326466d1648c55ff55f7. M10 spatial C++ only; X500 needs proper spatial replay harness.
+Canonical scope: [libodom protocol](https://github.com/ARDev1161/libodom/blob/documentation/docs/m11_benchmark.md).
+No production feature promotion during baseline acceptance. Main release-only; M12 owner-led.
+
+| Stage | Evidence / status | Next gate |
+|---|---|---|
+| M11.01 | PASS, hosted feasibility #1 | preserve smoke |
+| M11.02 | All 48 nominal robot/route cells passed across seed-zero workflows; not one homogeneous dataset version | manifest exact route revision, sensor inventory, artifact/hash and configuration per recording |
+| M11.03 | TB3 wheel/IMU/flow ablations, RF2O survey; X500 inertial replay on four flights; Clearpath nominal recordings | actual Jackal/Ridgeback producers and full compatible replay, source-level provenance |
+| M11.04 | IN PROGRESS; 240 nominal route recordings planned (4 robots x 4 maps x 3 routes x 5 seeds); separate TB3 flow variant adds 60 | complete seeds and all explicitly compatible masks; use one immutable capture for paired policies |
+| M11.05 | partial pilots: faults, NIS admission, physical slip, flow, gyro and AHRS | independent seeds/platforms, noise/latency, recovery, validity, confidence and CPU/RSS |
+| M11.06 | TODO | owner review; no automatic release |
+
+## Seed-zero evidence (run links, not blanket acceptance)
+- TB3 nine indoor routes [46460840755](https://github.com/ARDev1161/odom_benchmark/actions/runs/46460840755); outdoor failures retained, corrected three outdoor routes [46487218437](https://github.com/ARDev1161/odom_benchmark/actions/runs/46487218437).
+- Jackal/Ridgeback first eight [46497087312](https://github.com/ARDev1161/odom_benchmark/actions/runs/46497087312), remaining sixteen [46523732456](https://github.com/ARDev1161/odom_benchmark/actions/runs/46523732456).
+- X500 first four [46516848649](https://github.com/ARDev1161/odom_benchmark/actions/runs/46516848649), remaining eight [46523720587](https://github.com/ARDev1161/odom_benchmark/actions/runs/46523720587). Historical recordings predating capture-integrity fix #21 must be checked again for continuity; passing flight is not proof of accepted inertial replay.
+- TB3 downward camera first four [46494636972](https://github.com/ARDev1161/odom_benchmark/actions/runs/46494636972), remaining eight [46523720745](https://github.com/ARDev1161/odom_benchmark/actions/runs/46523720745). Distinct texture variant, not interchangeable with nominal bags.
+- #19 is a one-time branch-specific capture selection; all 32 jobs passed, artifacts present at audit. Preserve exact run provenance; no need to permanently merge hardcoded branch trigger.
+
+## Freeze policy and correction classification
+Core #18 independent NIS admission is general but requires ROS integration and recovery regression; #19-21 optional near-planar/differential APIs not universally applicable. No new production fusion until matrix baseline verified. Benchmark #33 exact Waffle extrinsic correction, #35 angular acceleration scenario, #41 spawn geometry are fixture-specific; never impose their numeric constants globally. Preserve stress controls. #36 and #42 attitude initialization/gating require cross-platform verification, including genuine 3D motion and degraded/noisy IMU. #38 interval-to-endpoint velocity math is general given frame/scale/lineage; prototype remains Waffle-specific until parameterized and tested with independent sensors. #31 adaptive candidate did not improve matched RMSE and is not accepted. #43 is a preflight experiment, not a real-robot requirement.
+
+Current core checkpoint cb934219a3d5f331ffd64d273e9049413aa208ce; current ROS wrapper cd1cf44b2fee76aa106811ba4cdcdac9ed9000f5, separate compatibility PR #18. Earlier benchmark results pinned to exact prior revisions; never relabel as current-core results.
+Keep legacy short planner schema 1 for historical run reproduction. Route-aware schema 2 is a plan only; nominal 240 and 300 including camera variant. Do not count planned second Jackal IMU or unimplemented VIO/UWB/flow producers as available. Compatibility explicitly pending, not PASS.
+
+## Fifth platform (optional research track)
+Evaluate a quadruped (ANYmal C or open Unitree Go2 simulation). Do not delay four-platform M11 closure on a new bring-up; select only a pinned, licensed, headless walking controller with actual joint/contact/IMU and separate reference. Kinematic/contact odometry distinct from wheel odometry. No forced nonholonomic constraint, use SE(3) when appropriate. A simulator truth contact label is not an independent real-world measurement unless modeled as a physical contact sensor.

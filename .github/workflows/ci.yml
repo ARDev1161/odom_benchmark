@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s benchmark -p 'test_*.py' -v
       - run: python3 benchmark/matrix.py --seeds 5 --mode exhaustive --output plan-output/matrix.json
+      - run: python3 benchmark/route_matrix.py --seeds 5 --include-variants --output plan-output/route-matrix.json
       - run: python3 benchmark/worlds.py --output plan-output/worlds
       - uses: actions/upload-artifact@v4
         with:
