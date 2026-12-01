@@ -2,6 +2,7 @@
 Quaternion maps sensor body to a locally level frame, yaw gauge initialized at zero.
 """
 import argparse
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -22,12 +23,13 @@ def tilt(a):
     u=a/np.linalg.norm(a);v=np.array([0.,0.,1.])
     if u@v<-.999:return np.array([0.,1.,0.,0.])
     return unit(np.r_[1+u@v,np.cross(u,v)])
-def run(rows, *, planar_gravity_gate=False):
+def run(rows, *, planar_gravity_gate=False, settled_initialization=False):
     # A missing interval cannot be repaired by accelerometer-only yaw.
     # Start a new relative orientation epoch after stable gravity evidence.
     # Never join epochs or claim continuous yaw across a gap.
     q=None;last=None;prev=None;epoch=0;stable_since=None
     acc_sum=np.zeros(3);acc_count=0
+    quiet=deque()
     for r in rows:
         t=r["stamp_ns"];a=np.array(r["accel"]);g=np.array(r["gyro"])
         if a.shape!=(3,) or g.shape!=(3,) or not np.isfinite(a).all() or not np.isfinite(g).all() or (last is not None and t<=last):raise ValueError("IMU data")
@@ -35,12 +37,32 @@ def run(rows, *, planar_gravity_gate=False):
         dt=(t-last)/1e9 if last is not None else 0.
         gap=dt>.05
         if gap:
-            q=None;stable_since=None;acc_sum.fill(0);acc_count=0
+            q=None;stable_since=None;acc_sum.fill(0);acc_count=0;quiet.clear()
         correction=False;reinitialized=False
         if q is None:
             # 200 ms of low angular motion and near-gravity acceleration.
             # This is a heuristic, not proof of zero linear acceleration.
-            if usable and np.linalg.norm(g)<.3:
+            if settled_initialization:
+                # Longer, contiguous low-dynamics window. Reject vibration,
+                # settling impacts and changing specific force; no truth,
+                # command labels or future samples. Constant acceleration is
+                # still ambiguous with tilt, so this is a startup heuristic.
+                if abs(norm-9.81)<=.2 and np.linalg.norm(g)<.05:
+                    quiet.append((t,a.copy(),g.copy()))
+                    while len(quiet)>1 and quiet[1][0]<=t-800_000_000:
+                        quiet.popleft()
+                    if t-quiet[0][0]>=800_000_000 and len(quiet)>=20:
+                        av=np.array([v[1] for v in quiet])
+                        gv=np.array([v[2] for v in quiet])
+                        mean=av.mean(axis=0)
+                        mid=len(av)//2
+                        noise=np.sqrt(np.mean(np.sum((av-mean)**2,axis=1)))
+                        change=np.linalg.norm(av[:mid].mean(axis=0)-av[mid:].mean(axis=0))
+                        if noise<=.065 and change<=.025 and np.sqrt(np.mean(np.sum(gv**2,axis=1)))<=.015:
+                            q=tilt(mean);epoch+=1;reinitialized=True;quiet.clear()
+                else:
+                    quiet.clear()
+            elif usable and np.linalg.norm(g)<.3:
                 if stable_since is None:stable_since=t
                 acc_sum+=a;acc_count+=1
                 if t-stable_since>=200_000_000 and acc_count>=5:

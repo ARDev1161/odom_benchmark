@@ -1,0 +1,54 @@
+name: M11 settled IMU initialization A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/recompute_imu_attitude.py'
+      - 'benchmark/test_settled_imu_init.py'
+      - 'benchmark/diagnose_settled_imu.py'
+      - '.github/workflows/settled-imu-init.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [dry, low, asymmetric]
+        control: [original, lifted]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46656575345
+          name: spawn-clearance-${{ matrix.profile }}-${{ matrix.control }}-2
+          path: capture
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-numpy libeigen3-dev
+          python3 -m unittest discover -s benchmark -p test_settled_imu_init.py -v
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Identical raw IMU and fixed corrected optical anchors
+        run: |
+          mkdir -p results
+          python3 benchmark/recompute_imu_attitude.py --imu capture/recording/imu_full.csv --output results/imu_full.csv
+          build/velocity_bridge results/imu_full.csv capture/results/corrected.anchors.csv gyro_coast results/settled.predictions.jsonl
+          python3 benchmark/diagnose_settled_imu.py --recording capture/recording --baseline capture/results --candidate results --output results/comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settled-imu-${{ matrix.profile }}-${{ matrix.control }}
+          path: results/
