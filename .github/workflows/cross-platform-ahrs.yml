@@ -1,0 +1,64 @@
+name: M11 cross-platform AHRS generalization audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/cross_platform_ahrs.py'
+      - 'benchmark/test_cross_platform_ahrs.py'
+      - '.github/workflows/cross-platform-ahrs.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        item:
+          - {robot: jackal, route: arena, run: 46523732456, artifact: clearpath-long-0}
+          - {robot: jackal, route: warehouse, run: 46523732456, artifact: clearpath-long-3}
+          - {robot: jackal, route: office, run: 46523732456, artifact: clearpath-long-4}
+          - {robot: jackal, route: outdoor, run: 46523732456, artifact: clearpath-long-6}
+          - {robot: ridgeback, route: arena, run: 46523732456, artifact: clearpath-long-8}
+          - {robot: ridgeback, route: warehouse, run: 46523732456, artifact: clearpath-long-11}
+          - {robot: ridgeback, route: office, run: 46523732456, artifact: clearpath-long-12}
+          - {robot: ridgeback, route: outdoor, run: 46523732456, artifact: clearpath-long-14}
+          - {robot: x500, route: arena, run: 46523720587, artifact: x500-long-0}
+          - {robot: x500, route: warehouse, run: 46523720587, artifact: x500-long-3}
+          - {robot: x500, route: office, run: 46523720587, artifact: x500-long-4}
+          - {robot: x500, route: outdoor, run: 46523720587, artifact: x500-long-6}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: c0f20c8d09540b71f10f862a078bbce73a5825cb
+          path: upstream/settled
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.run }}
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy
+          python3 -m unittest discover -s benchmark -p test_cross_platform_ahrs.py -v
+      - name: Evaluate unchanged raw observations on independent platforms
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          root=capture/recording
+          if [[ "$ROBOT" == x500 ]]; then root=capture; fi
+          python3 benchmark/cross_platform_ahrs.py --recording "$root" --robot "$ROBOT" --candidate upstream/settled/benchmark/ahrs_probe.py --output results/metrics.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-platform-ahrs-${{ matrix.item.robot }}-${{ matrix.item.route }}
+          path: results/
