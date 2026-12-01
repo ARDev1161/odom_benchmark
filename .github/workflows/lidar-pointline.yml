@@ -1,0 +1,62 @@
+name: M11 independent LiDAR pointline A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/lidar_pointline.py'
+      - 'benchmark/test_lidar_pointline.py'
+      - 'benchmark/evaluate_lidar_ab.py'
+      - 'benchmark/setup_jazzy_pinned.sh'
+      - '.github/workflows/lidar-pointline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        index: [2,5,8]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned ROS apt source and scan tools
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy python3-scipy
+      - name: Pointline transform and observability contracts
+        run: |
+          python3 -c 'import numpy, scipy'
+          python3 -m unittest discover -s benchmark -p test_lidar_pointline.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46488916403
+          name: rf2o-long-calibration
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46460840755
+          name: nav2-route-${{ matrix.index }}
+          path: recording
+      - name: Actual held-out scan pairs, independent producer and comparison
+        env:
+          INDEX: ${{ matrix.index }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p results
+          python3 benchmark/rf2o_calibrate.py --root recording --verify-index "$INDEX" --output results/verified.json
+          cmp results/verified.json "prior/nav2-route-$INDEX/verified.json"
+          python3 benchmark/export_scans.py --bag recording/sensors --output recording/scans.txt
+          sha256sum recording/scans.txt "prior/nav2-route-$INDEX/pairs.csv" recording/truth.jsonl > results/inputs.sha256
+          python3 benchmark/lidar_pointline.py --scans recording/scans.txt --output results/pointline.jsonl
+          python3 benchmark/evaluate_lidar_ab.py --scans recording/scans.txt --rf2o "prior/nav2-route-$INDEX/pairs.csv" --pointline results/pointline.jsonl --truth recording/truth.jsonl --output results/comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lidar-pointline-${{ matrix.index }}
+          path: results/
