@@ -1,0 +1,35 @@
+name: M11 nominal four-platform route matrix
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/nominal-matrix.yml'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Independent simulation seed (1–4 initial pilot)
+        type: number
+        default: 1
+      full:
+        description: All twelve routes per robot
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  turtlebot3:
+    uses: ./.github/workflows/routes.yml
+    with:
+      full: ${{ github.event_name == 'pull_request' || inputs.full }}
+      seed: ${{ github.event_name == 'pull_request' && 1 || inputs.seed }}
+  clearpath:
+    uses: ./.github/workflows/clearpath-long.yml
+    with:
+      full: ${{ github.event_name == 'pull_request' || inputs.full }}
+      seed: ${{ github.event_name == 'pull_request' && 1 || inputs.seed }}
+  x500:
+    uses: ./.github/workflows/x500-long.yml
+    with:
+      full: ${{ github.event_name == 'pull_request' || inputs.full }}
+      seed: ${{ github.event_name == 'pull_request' && 1 || inputs.seed }}

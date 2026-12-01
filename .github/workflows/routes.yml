@@ -17,6 +17,14 @@ on:
       - 'benchmark/run_tb3.sh'
       - 'robots/nav2/**'
       - '.github/workflows/routes.yml'
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
+      seed:
+        type: number
+        required: true
   workflow_dispatch:
     inputs:
       full:
@@ -57,9 +65,8 @@ jobs:
           ref: 45633014a14e8f438495b532a723e4ad45cbbd31
           path: upstream/turtlebot3
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Configure pinned ROS Jazzy apt source
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install Gazebo and Nav2
         run: |
           sudo apt-get update
@@ -77,6 +84,7 @@ jobs:
             exit 1
           fi
           cat route-output/route-result.json
+          python3 benchmark/capture_provenance.py --root "route-output" --robot "turtlebot3" --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

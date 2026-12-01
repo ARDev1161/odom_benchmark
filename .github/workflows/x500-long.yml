@@ -9,6 +9,14 @@ on:
       - 'benchmark/setup_jazzy_pinned.sh'
       - 'benchmark/x500_route_metrics.py'
       - '.github/workflows/x500-long.yml'
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
+      seed:
+        type: number
+        required: true
   workflow_dispatch:
     inputs:
       full:
@@ -68,6 +76,7 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           bash benchmark/run_x500.sh upstream/px4 x500-output .mavsdk "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
           cat x500-output/route-metrics.json
+          python3 benchmark/capture_provenance.py --root "x500-output" --robot "x500" --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
