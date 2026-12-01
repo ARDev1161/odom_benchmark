@@ -22,7 +22,7 @@ def tilt(a):
     u=a/np.linalg.norm(a);v=np.array([0.,0.,1.])
     if u@v<-.999:return np.array([0.,1.,0.,0.])
     return unit(np.r_[1+u@v,np.cross(u,v)])
-def run(rows):
+def run(rows, *, planar_gravity_gate=False):
     # A missing interval cannot be repaired by accelerometer-only yaw.
     # Start a new relative orientation epoch after stable gravity evidence.
     # Never join epochs or claim continuous yaw across a gap.
@@ -51,7 +51,16 @@ def run(rows):
             omega=(g+prev)/2
             if usable:
                 expected=rotate(conj(q),np.array([0.,0.,1.]))
-                omega+=1.0*np.cross(a/norm,expected);correction=True
+                # Norm alone cannot identify horizontal acceleration: it enters
+                # the norm only at second order. For the planar ground pilot,
+                # reject directional innovations above 0.10 m/s² and active
+                # rotation rather than interpreting them as gravity.
+                # This is conservative gating, not proof of stationarity.
+                # General 3D AHRS behavior remains unchanged.
+                direction_residual=np.linalg.norm(a-norm*expected)
+                if (not planar_gravity_gate or
+                        (direction_residual<=.10 and np.linalg.norm(g)<.3)):
+                    omega+=1.0*np.cross(a/norm,expected);correction=True
             q=step(q,omega,dt)
         last=t;prev=g
         out=dict(stamp_ns=t,valid=q is not None,accel_norm=float(norm),
