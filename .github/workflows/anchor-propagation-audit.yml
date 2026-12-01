@@ -1,0 +1,49 @@
+name: M11 optical scale and IMU propagation error audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/diagnose_anchor_propagation.py'
+      - 'benchmark/test_anchor_propagation.py'
+      - '.github/workflows/anchor-propagation-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46566845054
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46569415661
+          name: bridge-${{ matrix.capture }}
+          path: baseline
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46572241839
+          name: anchor-ab-${{ matrix.capture }}
+          path: candidate
+      - run: |
+          python3 -m unittest discover -s benchmark -p test_anchor_propagation.py -v
+          mkdir -p results
+          python3 benchmark/diagnose_anchor_propagation.py --recording recording --baseline baseline --candidate candidate --output results/error-attribution.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anchor-propagation-${{ matrix.capture }}
+          path: results/
