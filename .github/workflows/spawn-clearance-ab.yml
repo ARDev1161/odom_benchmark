@@ -1,0 +1,87 @@
+name: M11 initial contact penetration control A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/spawn_clearance.py'
+      - 'benchmark/test_spawn_clearance.py'
+      - '.github/workflows/spawn-clearance-ab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [dry, low, asymmetric]
+        control: [original, lifted]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: e396ba383e7de5499d9b07cbace92304cf02ebee
+          path: upstream/audit
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s benchmark -p test_spawn_clearance.py -v
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev
+      - name: Capture fresh seed 2, same command and friction, only spawn height differs
+        env:
+          CONTROL: ${{ matrix.control }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("benchmark/run_slip.sh").read_text()
+          needle='python3 benchmark/slip_world.py --upstream "$upstream" --output "$out/world.sdf" --profile "$profile" --seed "$seed"'
+          assert s.count(needle)==1
+          Path("benchmark/run_slip_spawn.sh").write_text(s.replace(needle,needle+'\npython3 benchmark/spawn_clearance.py --world "$out/world.sdf" --control "$CONTROL"'))
+          PY
+          bash -n benchmark/run_slip_spawn.sh
+          bash benchmark/run_slip_spawn.sh upstream/turtlebot3 recording "$PROFILE" 2
+          python3 benchmark/export_flow.py --bag recording/sensors --output recording/raw.csv
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output recording/imu_full.csv
+          python3 benchmark/slip_camera_dropout.py --raw recording/raw.csv --commands recording/commands.json --output recording/dropout.csv
+          sha256sum recording/raw.csv recording/imu_full.csv recording/world.sdf recording/truth.jsonl > recording/inputs.sha256
+      - name: Evaluate existing camera and bridge without changing nominal camera height
+        run: |
+          mkdir -p results
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+          python3 benchmark/bridge_anchors.py --flow recording/raw.flow.jsonl --dropout recording/dropout.fault.json --output results/anchors.csv
+          python3 benchmark/flow_anchor_validation.py --flow recording/raw.flow.jsonl --imu recording/imu_full.csv --anchors results/anchors.csv --output results
+          build/velocity_bridge recording/imu_full.csv results/anchors.csv gyro_coast results/gyro_coast.predictions.jsonl
+          build/velocity_bridge recording/imu_full.csv results/corrected.anchors.csv gyro_coast results/corrected.predictions.jsonl
+          for variant in gyro_coast corrected; do
+            python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$variant.predictions.jsonl" --output "results/$variant.pose.json"
+          done
+          python3 upstream/audit/benchmark/diagnose_anchor_propagation.py --recording recording --baseline results --candidate results --output results/error-attribution.json
+          python3 benchmark/diagnose_odometry.py --recording recording --output results/odometry-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spawn-clearance-${{ matrix.profile }}-${{ matrix.control }}-2
+          path: |
+            recording/
+            results/
+          compression-level: 0
