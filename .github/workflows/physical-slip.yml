@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ARDev1161/odom_benchmark
-          ref: b1f27be626be4a034118512d669009043b4805ac
+          ref: 7b82a4da786edbc18ea275cac671e21badb82444
           path: upstream/fallback
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -50,9 +50,8 @@ jobs:
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
           path: upstream/kalman
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Install pinned ROS repository
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install Gazebo and numerical tools
         run: |
           sudo apt-get update
@@ -63,10 +62,13 @@ jobs:
           SEED: ${{ matrix.seed }}
         run: |
           source /opt/ros/jazzy/setup.bash
+          python3 -m unittest discover -s benchmark -p test_slip_world.py -v
           bash -n benchmark/run_slip.sh
           bash benchmark/run_slip.sh upstream/turtlebot3 recording "$PROFILE" "$SEED"
           python3 benchmark/export_flow.py --bag recording/sensors --output recording/raw.csv
           python3 benchmark/export_slip_imu.py --bag recording/sensors --output recording/imu_full.csv
+          python3 benchmark/diagnose_odometry.py --recording recording --output recording/odometry-audit.json
+          python3 benchmark/diagnose_joint_rates.py --bag recording/sensors --output recording/joints-audit.json
           sha256sum recording/raw.csv recording/imu_full.csv recording/truth.jsonl recording/world.sdf > recording/inputs.sha256
       - name: Build and exercise actual wheel/IMU consistency module
         run: |
@@ -119,9 +121,8 @@ jobs:
           ref: 1eaeb666fef2d85346b67b4afd024e247d9d3b1a
           path: upstream/libodom
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Install pinned ROS repository
+        run: bash benchmark/setup_jazzy_pinned.sh
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy libeigen3-dev
