@@ -51,6 +51,9 @@ pids+=("$!")
 setsid ros2 launch clearpath_gz robot_spawn.launch.py "setup_path:=$out/setup/" "world:=$world" rviz:=false use_sim_time:=true generate:=false z:=0.15 >"$out/spawn.log" 2>&1 &
 pids+=("$!")
 python3 benchmark/wait_clearpath_controllers.py --namespace "$ns" | tee "$out/controller-gate.log"
+if [[ "${M11_CAPTURE_STATIC_MOUNTS:-0}" == 1 ]]; then
+  python3 benchmark/capture_clearpath_mounts.py --robot "$robot" --output "$out/static-mounts.jsonl"
+fi
 args=(--robot "$robot" --output "$out" --seed "$seed")
 if [[ -n "$route" ]]; then
   python3 benchmark/clearpath_nav2_config.py --robot "$robot" --output "$out/controller.yaml"
