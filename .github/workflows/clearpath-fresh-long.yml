@@ -28,7 +28,7 @@ jobs:
     env:
       ROBOT: ${{ matrix.robot }}
       ROUTE: ${{ matrix.route }}
-      SEED: ${{ inputs.seed == 0 && '0' || inputs.seed || '2' }}
+      SEED: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.seed) || '2' }}
       M11_CAPTURE_STATIC_MOUNTS: '1'
       M11_CAPTURE_REFERENCE_PREROLL: '1'
     steps:
