@@ -1,0 +1,84 @@
+name: M11 causal flow anchor validation A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/flow_anchor_validation.py'
+      - 'benchmark/evaluate_anchor_validation.py'
+      - 'benchmark/test_flow_anchor_validation.py'
+      - '.github/workflows/flow-anchor-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 48179b6e145d421da0f2043ec4b067aadd8ec511
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46566845054
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46569415661
+          name: bridge-${{ matrix.capture }}
+          path: baseline
+      - name: Build existing bridge and verify causal anchor correction
+        run: |
+          python3 -m unittest discover -s benchmark -p test_flow_anchor_validation.py -v
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay/velocity_bridge -B build -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build --parallel 2
+      - name: Compare corrected and verified anchors at original timestamps
+        run: |
+          mkdir -p results
+          cp baseline/gyro_coast.pose.jsonl results/baseline.pose.jsonl
+          python3 benchmark/flow_anchor_validation.py --flow recording/raw.flow.jsonl --imu baseline/imu_full.csv --anchors baseline/anchors.csv --output results
+          for variant in corrected verified; do
+            if [ "$(wc -l < "results/$variant.anchors.csv")" -gt 1 ]; then
+              build/velocity_bridge baseline/imu_full.csv "results/$variant.anchors.csv" gyro_coast "results/$variant.predictions.jsonl"
+              python3 benchmark/evaluate_bridge_pose.py --truth recording/truth.jsonl --raw recording/raw.csv --predictions "results/$variant.predictions.jsonl" --output "results/$variant.pose.json"
+            else
+              touch "results/$variant.pose.jsonl"
+            fi
+          done
+          python3 benchmark/evaluate_anchor_validation.py --recording recording --results results --output results/comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anchor-ab-${{ matrix.capture }}
+          path: results/
+  aggregate:
+    needs: compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: anchor-ab-*
+          path: collected
+      - run: |
+          mkdir -p pooled
+          python3 benchmark/evaluate_anchor_validation.py --root collected --output pooled/comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anchor-ab-pooled
+          path: pooled/
