@@ -1,0 +1,150 @@
+name: M11 physical slip and raw IMU consistency
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/slip_*.py'
+      - 'benchmark/run_slip.sh'
+      - 'benchmark/export_slip_imu.py'
+      - 'benchmark/evaluate_slip.py'
+      - 'replay/slip/**'
+      - 'replay/slip_monitor.cpp'
+      - '.github/workflows/physical-slip.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  physics:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [dry, low, asymmetric]
+        seed: [0,1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 1eaeb666fef2d85346b67b4afd024e247d9d3b1a
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: b1f27be626be4a034118512d669009043b4805ac
+          path: upstream/fallback
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install Gazebo and numerical tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev
+      - name: Actual contact and sensor capture
+        env:
+          PROFILE: ${{ matrix.profile }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash -n benchmark/run_slip.sh
+          bash benchmark/run_slip.sh upstream/turtlebot3 recording "$PROFILE" "$SEED"
+          python3 benchmark/export_flow.py --bag recording/sensors --output recording/raw.csv
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output recording/imu_full.csv
+          sha256sum recording/raw.csv recording/imu_full.csv recording/truth.jsonl recording/world.sdf > recording/inputs.sha256
+      - name: Build and exercise actual wheel/IMU consistency module
+        run: |
+          cmake -S replay/slip -B build-slip -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-slip --parallel 2
+          build-slip/slip_monitor recording/raw.csv recording/imu_full.csv recording/windows.jsonl
+          python3 benchmark/evaluate_slip.py --truth recording/truth.jsonl --windows recording/windows.jsonl --commands recording/commands.json --output recording/slip_metrics.json
+      - name: Replay camera dropout during the maneuver sequence
+        run: |
+          cmake -S upstream/fallback/replay/fallback -B build-fallback -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-fallback --parallel 2
+          python3 benchmark/slip_camera_dropout.py --raw recording/raw.csv --commands recording/commands.json --output recording/dropout.csv
+          mkdir -p recording/replay
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          d=Path("recording")
+          m=json.loads((d/"dropout.fault.json").read_text())
+          m["profile"]="nominal";m["affected"]={}
+          (d/"raw.fault.json").write_text(json.dumps(m)+"\n")
+          PY
+          for data in raw dropout; do
+            for backend in mherb.ekf mherb.ukf; do
+              for mode in strict soft maneuver; do
+                p="recording/replay/${data}_${backend}_${mode}"
+                build-fallback/fallback_replay "recording/$data.csv" all "$backend" "$p.jsonl" adaptive "$mode" | tee "$p.summary.txt"
+                python3 benchmark/evaluate_planar_faults.py --truth recording/truth.jsonl --estimates "$p.jsonl" --fault "recording/$data.fault.json" --output "$p.metrics.json"
+              done
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: physical-slip-${{ matrix.profile }}-${{ matrix.seed }}
+          path: recording/
+          compression-level: 0
+  recorded-long:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: [0,1,2,3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 1eaeb666fef2d85346b67b4afd024e247d9d3b1a
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-numpy libeigen3-dev
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46494636972
+          name: actual-optical-flow-long-${{ matrix.index }}
+          path: recording
+      - name: Actual long-route raw IMU consistency
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p results
+          cp recording/route-result.json results/
+          python3 benchmark/export_slip_imu.py --bag recording/sensors --output results/imu_full.csv
+          cmake -S replay/slip -B build-slip -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-slip --parallel 2
+          build-slip/slip_monitor recording/raw.csv results/imu_full.csv results/windows.jsonl
+          python3 benchmark/evaluate_slip.py --truth recording/truth.jsonl --windows results/windows.jsonl --output results/slip_metrics.json
+          sha256sum recording/raw.csv recording/truth.jsonl results/imu_full.csv > results/inputs.sha256
+          gzip results/imu_full.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slip-long-${{ matrix.index }}
+          path: results/
