@@ -1,0 +1,56 @@
+name: M11 Clearpath wheel kinematics
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/clearpath_wheel_kinematics.py'
+      - 'benchmark/test_clearpath_wheel_kinematics.py'
+      - '.github/workflows/clearpath-wheel-kinematics.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, world: arena, artifact: clearpath-long-0}
+          - {robot: jackal, world: warehouse, artifact: clearpath-long-3}
+          - {robot: jackal, world: office, artifact: clearpath-long-4}
+          - {robot: jackal, world: outdoor, artifact: clearpath-long-6}
+          - {robot: ridgeback, world: arena, artifact: clearpath-long-8}
+          - {robot: ridgeback, world: warehouse, artifact: clearpath-long-11}
+          - {robot: ridgeback, world: office, artifact: clearpath-long-12}
+          - {robot: ridgeback, world: outdoor, artifact: clearpath-long-14}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46523732456
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46704365468
+          name: clearpath-inventory-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: raw
+      - run: |
+          sudo apt-get install -y python3-yaml
+          /usr/bin/python3 -m unittest discover -s benchmark -p test_clearpath_wheel_kinematics.py -v
+      - name: Derive nominal twist from physical wheel channels
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+        run: |
+          /usr/bin/python3 benchmark/clearpath_wheel_kinematics.py --recording capture/recording --raw raw --robot "$ROBOT" --output result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wheel-kinematics-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: result/
