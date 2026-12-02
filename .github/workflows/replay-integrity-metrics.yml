@@ -1,0 +1,45 @@
+name: M11 offline replay integrity metrics
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/replay-integrity-metrics.yml'
+      - 'benchmark/replay_integrity_metrics.py'
+      - 'benchmark/test_replay_integrity_metrics.py'
+  workflow_dispatch:
+    inputs:
+      group:
+        type: choice
+        options: ['0','4','8']
+        default: '0'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_replay_integrity_metrics.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46780965092
+          name: x500-seed1-replay-${{ inputs.group || '0' }}
+          path: actual
+      - name: Offline integrity evaluation on already-completed actual flights
+        run: |
+          python3 benchmark/replay_integrity_metrics.py --root actual --output output/integrity.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("output/integrity.json").read_text())
+          assert r["case_count"]==40
+          assert len({(x["world"],x["route"]) for x in r["results"]})==4
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-replay-integrity-${{ inputs.group || '0' }}
+          path: output/
