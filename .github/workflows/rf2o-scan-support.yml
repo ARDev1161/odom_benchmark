@@ -1,0 +1,50 @@
+name: M11 RF2O scan support audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/rf2o-scan-support.yml'
+      - 'benchmark/scan_support.py'
+      - 'benchmark/test_scan_support.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  support:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: turtlebot3, world: calibration_arena, route: cross_loop, capture_run: '46494636972', capture: actual-optical-flow-long-0, replay_run: '46782690487', replay: tb3-four-source-calibration_arena}
+          - {robot: turtlebot3, world: outdoor_course, route: terrain_loop, capture_run: '46494636972', capture: actual-optical-flow-long-3, replay_run: '46782690487', replay: tb3-four-source-outdoor_course}
+          - {robot: turtlebot3, world: warehouse, route: serpentine, capture_run: '46494636972', capture: actual-optical-flow-long-1, replay_run: '46782690487', replay: tb3-four-source-warehouse}
+          - {robot: turtlebot3, world: office, route: lower_loop, capture_run: '46494636972', capture: actual-optical-flow-long-2, replay_run: '46782690487', replay: tb3-four-source-office}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_scan_support.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.capture_run }}
+          name: ${{ matrix.item.capture }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.replay_run }}
+          name: ${{ matrix.item.replay }}
+          path: source-replay
+      - name: Separate missing returns from registration failure
+        env:
+          WORLD: ${{ matrix.item.world }}
+          ROUTE: ${{ matrix.item.route }}
+        run: |
+          python3 benchmark/scan_support.py --recording capture --events source-replay/events --world "$WORLD" --route "$ROUTE" --output output/support.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scan-support-${{ matrix.item.world }}
+          path: output/
