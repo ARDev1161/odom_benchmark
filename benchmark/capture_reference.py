@@ -28,3 +28,43 @@ def reference_report(truth, floor_ns, sensor_bounds):
         first_sensor_truth_bracket=covered,
         initial_truth_covered=bool(covered) and all(covered.values()),
         max_truth_interpolation_gap_ns=MAX_TRUTH_GAP_NS)
+
+class InitialSupport:
+    """Bounded, timestamp-only startup buffer for each physical stream.
+
+    Do not discard any sample after the first supported sample is admitted.
+    Before admission, wait for the next reference timestamp (not pose).
+    Missing reference support remains a recording failure if never resolved.
+    """
+    def __init__(self, limit=512):
+        self.limit=limit
+        self.pending={}
+        self.dropped={}
+        self.admitted=set()
+
+    def offer(self, name, stamp, payload):
+        if name in self.admitted:
+            return [(stamp,payload)]
+        q=self.pending.setdefault(name,[])
+        if len(q)>=self.limit:
+            raise RuntimeError("initial reference buffer exhausted: "+name)
+        q.append((stamp,payload))
+        return []
+
+    def flush(self, stamps):
+        if not stamps:
+            return []
+        out=[]
+        for name,q in self.pending.items():
+            if name in self.admitted:
+                continue
+            while q and q[0][0]<=stamps[-1]:
+                t,_=q[0]
+                if bracketed(stamps,t):
+                    self.admitted.add(name)
+                    out.extend((name,s,p) for s,p in q)
+                    q.clear()
+                    break
+                q.pop(0)
+                self.dropped[name]=self.dropped.get(name,0)+1
+        return out

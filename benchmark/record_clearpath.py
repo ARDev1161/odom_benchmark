@@ -18,7 +18,7 @@ from sensor_msgs.msg import JointState,Imu,LaserScan,NavSatFix
 from geometry_msgs.msg import TwistStamped
 from tf2_msgs.msg import TFMessage
 import rosbag2_py
-from capture_reference import reference_report
+from capture_reference import reference_report, InitialSupport
 NS=10**9
 TYPES={"sensor_msgs/msg/JointState":JointState,"sensor_msgs/msg/Imu":Imu,
        "sensor_msgs/msg/LaserScan":LaserScan,"sensor_msgs/msg/NavSatFix":NavSatFix}
@@ -52,7 +52,7 @@ def main():
     writer=None;selected=None;end=False
     # Opt-in for new homogeneous captures, preserving historical smoke behavior.
     preroll=os.environ.get("M11_CAPTURE_REFERENCE_PREROLL","0")=="1"
-    capture_floor_ns=0;sensor_bounds={};stale_preroll={}
+    capture_floor_ns=0;sensor_bounds={};stale_preroll={};startup=InitialSupport()
     def clock(m):
         state["clock"]=ns(m.clock)
         if writer is not None and state["clock"]>capture_floor_ns:
@@ -71,6 +71,12 @@ def main():
         if t<=capture_floor_ns:
             if preroll:stale_preroll[name]=stale_preroll.get(name,0)+1
             return
+        if preroll:
+            for stamp,payload in startup.offer(name,t,m):
+                write_sensor(name,stamp,payload)
+        else:
+            write_sensor(name,t,m)
+    def write_sensor(name,t,m):
         bounds=sensor_bounds.setdefault(name,[t,t])
         bounds[0]=min(bounds[0],t);bounds[1]=max(bounds[1],t)
         counts[name]+=1;frames.setdefault(name,set()).add(m.header.frame_id)
@@ -98,6 +104,11 @@ def main():
                 for i,(name,kind) in enumerate(sorted(selected.items()),2):
                     counts[name]=0;writer.create_topic(rosbag2_py.TopicMetadata(id=i,name=name,type=kind,serialization_format="cdr"))
                     subs.append(node.create_subscription(TYPES[kind],name,lambda m,n=name:sensor(n,m),qos_profile_sensor_data))
+            if preroll and writer is not None and startup.admitted!=set(selected):
+                # Only startup admission is delayed. Preserve every subsequent
+                # sample and report any reference gaps; no pose values used.
+                for name,t,m in startup.flush([v["stamp_ns"] for v in truth]):
+                    write_sensor(name,t,m)
             if not state["clock"] or not truth or not counts or min(counts.values())<2 or pub.get_subscription_count()==0:continue
             if state["start"] is None:
                 state["start"]=state["clock"]
@@ -138,6 +149,8 @@ def main():
             support=reference_report(truth,capture_floor_ns,sensor_bounds)
             report["reference_preroll"]=support
             report["preroll_dropped_stale"]=stale_preroll
+            report["preroll_dropped_unbracketed"]=startup.dropped
+            report["preroll_admitted_streams"]=sorted(startup.admitted)
             report["pass"]=report["pass"] and set(sensor_bounds)==set(selected or {}) and support["initial_truth_covered"]
         report["file_sha256"]={}
         for f in sorted(a.output.rglob("*")):

@@ -10,6 +10,7 @@ from pathlib import Path
 from matrix import stable_id
 from route_matrix import build
 from routes import catalog
+from capture_profile import evidence
 
 
 def sha(path):
@@ -54,7 +55,9 @@ def audit_capture(root, expected, catalog_hash):
         f = (root / name).resolve()
         require(f.is_relative_to(root.resolve()) and f.is_file(), "missing or escaping capture file")
         require(sha(f) == digest, "capture hash mismatch: " + name)
-    robot, _, world, route, seed = key
+    robot, profile, world, route, seed = key
+    profile_hashes=evidence(root,m,robot,profile,world)
+    require(profile_hashes==p.get("profile_file_sha256",{}),"profile fixture hash mismatch")
     if robot == "x500":
         flight = m.get("flight", {})
         require(flight.get("success") is True and
@@ -82,6 +85,7 @@ def audit_capture(root, expected, catalog_hash):
                 provenance_sha256=sha(root / "capture-provenance.json"),
                 recording_report_sha256=p["recording_report_sha256"],
                 route_report_sha256=sha(route_report), file_sha256=hashes,
+                profile_file_sha256=profile_hashes,
                 sensor_counts=m.get("counts", {}), sensor_frames=m.get("frames", {}),
                 replay_status="not_assessed")
 
@@ -128,10 +132,12 @@ def main():
     parser.add_argument("--seed", type=int, action="append", help="Audit a subset of planned seeds")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--require-complete", action="store_true")
+    parser.add_argument("--profile", choices=("nominal","downward_camera","all"), default="nominal")
     args = parser.parse_args()
     if args.seed is not None and any(not 0 <= s < args.seeds for s in args.seed):
         parser.error("seed outside plan")
-    plan = build(catalog(), args.seeds)
+    plan = build(catalog(), args.seeds, variants=args.profile!="nominal")
+    if args.profile!="all":plan["recordings"]=[c for c in plan["recordings"] if c["profile"]==args.profile]
     roots = [p.parent for p in args.root.rglob("capture-provenance.json")]
     report = audit(roots, plan, sha(Path(__file__).with_name("routes.json")), args.seed)
     args.output.parent.mkdir(parents=True, exist_ok=True)

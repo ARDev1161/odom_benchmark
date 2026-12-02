@@ -15,8 +15,10 @@
 #include <sys/resource.h>
 using namespace odom;
 struct Frames final : ITransformProvider {
+    std::optional<Transform> flow_mount;
     std::optional<Transform> lookup(const FrameId& p,const FrameId& c,Stamp) const override {
         if(p=="base"&&c=="base") return Transform{};
+        if(p=="base"&&c=="flow") return flow_mount;
         return {};
     }
 };
@@ -38,22 +40,26 @@ Event parse(const std::string& line){
         require(e.start==0,"wheel interval");e.v={scalar(f[4]),scalar(f[5]),scalar(f[6])};
     }else if(e.id=="imu"&&e.model=="gyro_z"){
         require(f[4].empty()&&f[5].empty()&&e.start==0,"gyro payload");e.v={scalar(f[6])};
-    }else if((e.id=="lidar2d_0_laser"||e.id=="lidar2d_1_laser")&&e.model=="lidar_twist_se2"){
+    }else if((e.id=="lidar2d_0_laser"||e.id=="lidar2d_1_laser"||e.id=="lidar_base_scan")&&e.model=="lidar_twist_se2"){
         require(e.start>0&&e.t-e.start>=50000000&&e.t-e.start<=200000000,"LiDAR interval");
         e.v={scalar(f[4]),scalar(f[5]),scalar(f[6])};
+    }else if(e.id=="flow"&&e.model=="floor_flow_xy"){
+        require(e.start>0&&e.t-e.start>=25000000&&e.t-e.start<=150000000&&f[6].empty(),"flow interval/payload");
+        e.v={scalar(f[4]),scalar(f[5])};
     }else throw std::runtime_error("unknown source/model");
     return e;
 }
 std::vector<double> noise(const Event& e){
     // A deliberately fixed pilot profile; do not fit any route truth.
     if(e.model=="gyro_z")return {0.0001};
+    if(e.model=="floor_flow_xy")return {.0025,0.,0.,.0025};
     if(e.model=="wheel_twist")return {.0025,0.,0.,.01};
     if(e.model=="wheel_planar_twist")return {.0025,0.,0.,0.,.0025,0.,0.,0.,.01};
     return {.01,0.,0.,0.,.01,0.,0.,0.,.01};
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json");
+        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
         require(profile=="ungated"||profile=="lidar_nis","profile");
         std::set<std::string> enabled;
@@ -78,11 +84,18 @@ int main(int argc,char** argv){
         BackendRegistry registry;
         require(register_mherb_ekf(registry)==Status::ok&&register_mherb_ukf(registry)==Status::ok,"register");
         auto backend=registry.create(backend_id);require(bool(backend),"backend");
-        Fusion fusion("base",std::move(backend),std::make_shared<Frames>());
+        auto frames=std::make_shared<Frames>();
+        require(bool(models.count("flow"))==(argc==10),"explicit flow mount required only for flow-bearing capture");
+        if(argc==10){
+            Transform t;
+            t.translation={scalar(argv[7]),scalar(argv[8]),scalar(argv[9])};
+            frames->flow_mount=t;
+        }
+        Fusion fusion("base",std::move(backend),frames);
         std::vector<SourceConfig> configs;
         for(const auto& id:enabled){
-            SourceConfig c{id,models.at(id),"base","odom"};
-            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:150000000;
+            SourceConfig c{id,models.at(id),id=="flow"?"flow":"base","odom"};
+            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(c.model=="floor_flow_xy"?250000000:150000000);
             if(c.model=="lidar_twist_se2"){
                 c.report_innovation=true;
                 if(profile=="lidar_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
@@ -122,9 +135,12 @@ int main(int argc,char** argv){
         require(!enabled.empty()||(!initial&&!valid&&!physical_vy),"empty mask produced observation");
         for(auto& id:enabled)require(seq[id]>0,"mask not exercised");
         // No lateral evidence in a differential+gyro-only mask.
-        if(!enabled.count("lidar2d_0_laser")&&!enabled.count("lidar2d_1_laser")&&
+        const bool lidar=enabled.count("lidar2d_0_laser")||enabled.count("lidar2d_1_laser")||enabled.count("lidar_base_scan");
+        if(!lidar&&!enabled.count("flow")&&
            !(enabled.count("wheel")&&models.at("wheel")=="wheel_planar_twist"))
             require(!physical_vy&&!valid,"false lateral observation/validity");
+        if(enabled.size()==1&&enabled.count("flow"))
+            require(!valid,"flow-only lacks independent angular observation");
         rusage usage{};getrusage(RUSAGE_SELF,&usage);
         auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
         summary<<std::setprecision(17)<<"{\"mask\":\""<<mask<<"\",\"backend\":\""<<backend_id
