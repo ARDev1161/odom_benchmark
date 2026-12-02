@@ -37,6 +37,7 @@ jobs:
       - name: Install pinned ROS, official simulator and Nav2
         timeout-minutes: 45
         run: |
+          set -o pipefail
           mkdir -p capture
           bash benchmark/select_ubuntu_mirror.sh | tee capture/ubuntu-mirror.log
           bash benchmark/setup_jazzy_pinned.sh
