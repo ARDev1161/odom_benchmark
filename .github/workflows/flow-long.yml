@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [dev]
     paths:
+      - 'benchmark/capture_profile.py'
+      - 'benchmark/test_capture_profile.py'
       - 'benchmark/flow_world.py'
       - 'benchmark/run_flow.sh'
       - 'benchmark/export_flow.py'
@@ -27,7 +29,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        route: ${{ fromJSON(inputs.full && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
+        route: ${{ fromJSON((github.event_name == 'pull_request' || inputs.full) && '["calibration_arena/perimeter","calibration_arena/cross_loop","calibration_arena/asymmetric","warehouse/aisle_loop","warehouse/serpentine","warehouse/cross_aisles","office/rooms","office/lower_loop","office/upper_loop","outdoor_course/open_loop","outdoor_course/terrain_loop","outdoor_course/cross_course"]' || '["calibration_arena/cross_loop","warehouse/serpentine","office/lower_loop","outdoor_course/terrain_loop"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -50,9 +52,8 @@ jobs:
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
           path: upstream/kalman
           persist-credentials: false
-      - uses: ros-tooling/setup-ros@v0.7
-        with:
-          required-ros-distributions: jazzy
+      - name: Configure pinned ROS Jazzy apt source
+        run: bash benchmark/setup_jazzy_pinned.sh
       - name: Install Gazebo and OpenCV
         run: |
           sudo apt-get update
@@ -61,14 +62,17 @@ jobs:
         run: |
           python3 -c 'import cv2, numpy'
           python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+          python3 -m unittest discover -s benchmark -p test_capture_profile.py -v
       - name: Capture actual downward camera and complete Nav2 route
         env:
           ROUTE: ${{ matrix.route }}
-          SEED: ${{ inputs.seed || 0 }}
+          SEED: ${{ github.event_name == 'pull_request' && '1' || format('{0}', inputs.seed) }}
         run: |
           source /opt/ros/jazzy/setup.bash
           bash benchmark/run_flow.sh upstream/turtlebot3 flow-output "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
           cat flow-output/route-result.json
+          python3 benchmark/capture_provenance.py --root flow-output --robot turtlebot3 --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED" --profile downward_camera
+          dpkg-query -W 'ros-jazzy-*' > flow-output/ros-package-versions.tsv
           sha256sum flow-output/floor_texture.png flow-output/world.sdf > flow-output/texture-world.sha256
           python3 benchmark/export_flow.py --bag flow-output/sensors --output flow-output/raw.csv
           python3 benchmark/evaluate_flow.py --truth flow-output/truth.jsonl --flow flow-output/raw.flow.jsonl --output flow-output/producer.metrics.json
