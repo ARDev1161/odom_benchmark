@@ -28,10 +28,12 @@ def perturb(lines,profile,seed,fault_start_s=3.,fault_duration_s=3.):
         if status<0 or not all(map(math.isfinite,(lat,lon,h))):
             diagnostics.append(dict(stamp_ns=t,kind="original_no_fix"))
             yield line,diagnostics[-1];continue
+        # Draw for every originally valid fix, even a subsequently masked one.
+        # This preserves identical Gaussian noise outside the outage window.
+        enu=[rng.gauss(0,s) for s in SIGMA]
         if profile=="outage" and fault_start_s<=elapsed<end_s:
             diagnostics.append(dict(stamp_ns=t,kind="injected_no_fix"))
             yield f"{t} nan nan nan -1 0",diagnostics[-1];continue
-        enu=[rng.gauss(0,s) for s in SIGMA]
         # Persistent unmodeled bias, intentionally not included in reported R.
         if profile=="multipath" and fault_start_s<=elapsed<end_s:enu[0]+=4;enu[1]-=3
         phi=math.radians(lat);s=math.sin(phi)

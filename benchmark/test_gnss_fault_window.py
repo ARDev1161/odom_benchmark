@@ -15,7 +15,10 @@ class FaultWindowTests(unittest.TestCase):
     def test_same_noise_outside_fault(self):
         good=list(perturb(self.lines(),"gaussian",42,5.,2.))
         bad=list(perturb(self.lines(),"multipath",42,5.,2.))
-        for i in (0,4,7,11):self.assertEqual(good[i],bad[i])
+        outage=list(perturb(self.lines(),"outage",42,5.,2.))
+        for i in (0,4,7,11):
+            self.assertEqual(good[i],bad[i])
+            self.assertEqual(good[i],outage[i])
         for i in (5,6):
             delta=[b-a for a,b in zip(good[i][1]["injected_enu_m"],bad[i][1]["injected_enu_m"])]
             for x,y in zip(delta,(4,-3,0)):self.assertAlmostEqual(x,y)
