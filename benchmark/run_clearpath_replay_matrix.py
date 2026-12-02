@@ -66,6 +66,13 @@ def run(root,events,exe,out):
     truth=load(truth_path);validate(truth,True)
     out.mkdir(parents=True,exist_ok=True)
     results=[]
+    mount_args=[]
+    if "flow" in manifest["sources"]:
+        source=manifest["sources"]["flow"]
+        xyz=source["virtual_mount_xyz"]
+        if source["model"]!="floor_flow_xy" or source["virtual_axes"]!="base_aligned" or len(xyz)!=3 or not all(math.isfinite(x) for x in xyz):
+            raise ValueError("invalid explicit flow mount")
+        mount_args=list(map(str,xyz))
     for backend in ("mherb.ekf","mherb.ukf"):
         for selected in masks(manifest["sources"]):
             mask=",".join(selected) or "none"
@@ -74,7 +81,7 @@ def run(root,events,exe,out):
             for profile in profiles:
                 stem=backend+"_"+mask.replace(",","+")+"_"+profile
                 est=out/(stem+".jsonl");summary=out/(stem+".summary.json")
-                subprocess.run([str(exe.resolve()),str(events/"events.csv"),mask,backend,profile,str(est),str(summary)],check=True)
+                subprocess.run([str(exe.resolve()),str(events/"events.csv"),mask,backend,profile,str(est),str(summary),*mount_args],check=True)
                 s=json.loads(summary.read_text())
                 if set(s["sources"])!=set(selected) or any(s["sources"][k]["attempted"]!=manifest["counts"][k] for k in selected):
                     raise ValueError("mask did not consume identical source events")
