@@ -1,0 +1,117 @@
+name: M11 LiDAR quality recovery
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/lidar_quality_recovery.py'
+      - 'benchmark/run_lidar_quality_recovery.py'
+      - 'benchmark/test_lidar_quality_recovery.py'
+      - '.github/workflows/lidar-quality-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: jackal, world: arena, seed: 0, run: 46523732456, artifact: clearpath-long-0}
+          - {robot: jackal, world: outdoor, seed: 0, run: 46523732456, artifact: clearpath-long-6}
+          - {robot: ridgeback, world: arena, seed: 0, run: 46523732456, artifact: clearpath-long-8}
+          - {robot: ridgeback, world: outdoor, seed: 0, run: 46523732456, artifact: clearpath-long-14}
+          - {robot: jackal, world: arena, seed: 1, run: 46703858419, artifact: clearpath-long-1, route: cross_loop}
+          - {robot: jackal, world: outdoor, seed: 1, run: 46703858419, artifact: clearpath-long-10, route: terrain_loop}
+          - {robot: ridgeback, world: arena, seed: 1, run: 46703858419, artifact: clearpath-long-13, route: cross_loop}
+          - {robot: ridgeback, world: outdoor, seed: 1, run: 46703858419, artifact: clearpath-long-22, route: terrain_loop}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_lidar_quality_recovery.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.run }}
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        if: matrix.item.seed == 0
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46729901954
+          name: clearpath-outdoor-nis-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: prior
+      - uses: actions/download-artifact@v4
+        if: matrix.item.seed == 0
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46738364365
+          name: rf2o-quality-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: quality
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.item.seed == 1
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Build pinned libodom
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Produce independent holdout events and quality
+        if: matrix.item.seed == 1
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+          WORLD: ${{ matrix.item.world }}
+          ROUTE: ${{ matrix.item.route }}
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake python3-numpy python3-yaml
+          source /opt/ros/jazzy/setup.bash
+          python3 - <<'PY'
+          import os,json
+          from pathlib import Path
+          p=json.loads(Path("capture/recording/capture-provenance.json").read_text())
+          expected=dict(robot=os.environ["ROBOT"],world="calibration_arena" if os.environ["WORLD"]=="arena" else "outdoor_course",route=os.environ["ROUTE"],seed=1,profile="nominal")
+          if any(p.get(k)!=v for k,v in expected.items()):raise ValueError("holdout identity mismatch")
+          PY
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          mkdir -p pairs prior
+          /usr/bin/python3 benchmark/clearpath_raw_inventory.py --recording capture/recording --robot "$ROBOT" --output raw
+          /usr/bin/python3 benchmark/clearpath_wheel_kinematics.py --recording capture/recording --raw raw --robot "$ROBOT" --output wheel
+          /usr/bin/python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "pairs/$f-sensor-pairs.csv" > "pairs/$f-rf2o.log" 2>&1
+          done
+          /usr/bin/python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output pairs
+          cp scans/scan-sources.json pairs/
+          /usr/bin/python3 benchmark/historical_clearpath_events.py --recording capture/recording --wheel wheel --pairs pairs --output prior/events
+          /usr/bin/python3 benchmark/rf2o_geometry_quality.py --scans scans --pairs pairs --output quality
+      - name: Compare four policies without retuning
+        run: |
+          python3 benchmark/run_lidar_quality_recovery.py --recording capture/recording --events prior/events --quality quality --executable build-replay/clearpath_replay --seed ${{ matrix.item.seed }} --output result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lidar-recovery-${{ matrix.item.robot }}-${{ matrix.item.world }}-seed-${{ matrix.item.seed }}
+          path: result/
