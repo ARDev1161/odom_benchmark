@@ -58,7 +58,7 @@ def evaluate(root,truth,include_gnss=True):
         att.append([angle,math.atan2(math.sin(yr),math.cos(yr))])
     if (include_gnss and len(raw)<5) or len(att)<5:raise ValueError("too few matched actual observations")
     return dict(gnss_evaluated=include_gnss,raw_gnss_matches=len(raw),raw_gnss_vs_base_rmse_xyz_m=rmse(raw),
-                raw_gnss_relative_displacement_rmse_xyz_m=rmse(np.asarray(raw)-origin),
+                raw_gnss_relative_displacement_rmse_xyz_m=rmse(np.asarray(raw)-origin) if raw else None,
                 core_gnss_matches=len(processed),core_gnss_vs_base_rmse_xy_m=rmse(processed),
                 ahrs_matches=len(att),ahrs_initial_stamp_ns=initial_stamp,
                 ahrs_valid_fraction=sum(r["valid"] for r in ahrs_rows)/len(ahrs_rows),
