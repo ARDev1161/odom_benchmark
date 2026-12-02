@@ -1,0 +1,59 @@
+name: M11 yaw evidence coverage audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/yaw-evidence-audit.yml'
+      - 'benchmark/yaw_evidence_audit.py'
+      - 'benchmark/test_yaw_evidence_audit.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: turtlebot3, world: calibration_arena, route: cross_loop, capture_run: '46494636972', capture: actual-optical-flow-long-0, replay_run: '46782690487', replay: tb3-four-source-calibration_arena}
+          - {robot: turtlebot3, world: outdoor_course, route: terrain_loop, capture_run: '46494636972', capture: actual-optical-flow-long-3, replay_run: '46782690487', replay: tb3-four-source-outdoor_course}
+          - {robot: jackal, world: calibration_arena, route: cross_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-jackal-0, replay_run: '46770890131', replay: fresh-clearpath-replay-jackal-0}
+          - {robot: jackal, world: outdoor_course, route: terrain_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-jackal-3, replay_run: '46770890131', replay: fresh-clearpath-replay-jackal-3}
+          - {robot: ridgeback, world: calibration_arena, route: cross_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-ridgeback-4, replay_run: '46770890131', replay: fresh-clearpath-replay-ridgeback-4}
+          - {robot: ridgeback, world: outdoor_course, route: terrain_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-ridgeback-7, replay_run: '46770890131', replay: fresh-clearpath-replay-ridgeback-7}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_yaw_evidence_audit.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.capture_run }}
+          name: ${{ matrix.item.capture }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.replay_run }}
+          name: ${{ matrix.item.replay }}
+          path: source-replay
+      - name: Audit timestamp coverage and competing yaw votes
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+          WORLD: ${{ matrix.item.world }}
+        run: |
+          if [[ "$ROBOT" == turtlebot3 ]]; then
+            root=capture
+            events=source-replay/ready-events
+          else
+            root=capture/recording
+            events=source-replay/events
+          fi
+          python3 benchmark/yaw_evidence_audit.py --recording "$root" --events "$events" --robot "$ROBOT" --world "$WORLD" --output output/audit.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yaw-evidence-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: output/
