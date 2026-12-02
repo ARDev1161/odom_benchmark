@@ -5,6 +5,7 @@ on:
     paths:
       - 'benchmark/ahrs_probe.py'
       - 'benchmark/test_ahrs_probe.py'
+      - 'benchmark/test_ahrs_only_evaluation.py'
       - 'benchmark/evaluate_gnss_ahrs.py'
       - 'benchmark/export_gnss_ahrs.py'
       - '.github/workflows/gnss-ahrs.yml'
@@ -30,12 +31,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
+        if: inputs.include_gnss == true
         with:
           repository: ARDev1161/libodom
           ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
           path: upstream/libodom
           persist-credentials: false
       - uses: actions/checkout@v4
+        if: inputs.include_gnss == true
         with:
           repository: mherb/kalman
           ref: 9f40c2f7bedb08e964297a00a2b9360036590896
@@ -61,14 +64,17 @@ jobs:
           if [[ "$ROBOT" == jackal ]]; then root=recording/jackal; fi
           test -f "$root/recording.json"
           echo "RECORDING_ROOT=$root" >> "$GITHUB_ENV"
-          python3 benchmark/export_gnss_ahrs.py --root "$root" --robot "$ROBOT" --output probe
           if [[ "${{ inputs.include_gnss }}" == "true" ]]; then
+            python3 benchmark/export_gnss_ahrs.py --root "$root" --robot "$ROBOT" --output probe
             cmake -S replay -B build-gnss -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
             cmake --build build-gnss --target gnss_probe -j2
+          else
+            python3 benchmark/export_gnss_ahrs.py --root "$root" --robot "$ROBOT" --output probe --ahrs-only
           fi
       - name: Process AHRS; GNSS only on explicit opt-in
         run: |
           python3 -m unittest discover -s benchmark -p test_ahrs_probe.py -v
+          python3 -m unittest discover -s benchmark -p test_ahrs_only_evaluation.py -v
           python3 benchmark/ahrs_probe.py --imu probe/imu.jsonl --output probe/ahrs.jsonl
           if [[ "${{ inputs.include_gnss }}" == "true" ]]; then
             build-gnss/gnss_probe probe/fix.txt probe/gnss.jsonl
