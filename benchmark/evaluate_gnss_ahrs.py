@@ -21,23 +21,24 @@ def enu(lat,lon,h):
 def rmse(v):
     return np.sqrt(np.mean(np.asarray(v)**2,axis=0)).tolist() if len(v) else None
 
-def evaluate(root,truth):
+def evaluate(root,truth,include_gnss=True):
     validate(truth,True);times=[r["stamp_ns"] for r in truth]
     def ref(t):return interpolate(truth,times,t,100_000_000)
     raw=[];processed=[];att=[];tilt_errors=[];epochs={};epoch_counts={};initial_stamp=None
     ahrs_rows=load(root/"ahrs.jsonl")
     origin=None
-    for line in (root/"fix.txt").read_text().splitlines():
-        t,lat,lon,h,status,*_=line.split();p=ref(int(t))
-        if p is None or int(status)<0:continue
-        values=list(map(float,(lat,lon,h)))
-        if not all(math.isfinite(x) for x in values):continue
-        x=enu(*values);e=x-np.asarray(p["xyz"]);raw.append(e)
-        if origin is None:origin=e
-    for row in load(root/"gnss.jsonl"):
-        if row["kind"]!="observation":continue
-        p=ref(row["stamp_ns"])
-        if p is not None:processed.append(np.asarray(row["xy"])-p["xyz"][:2])
+    if include_gnss:
+        for line in (root/"fix.txt").read_text().splitlines():
+            t,lat,lon,h,status,*_=line.split();p=ref(int(t))
+            if p is None or int(status)<0:continue
+            values=list(map(float,(lat,lon,h)))
+            if not all(math.isfinite(x) for x in values):continue
+            x=enu(*values);e=x-np.asarray(p["xyz"]);raw.append(e)
+            if origin is None:origin=e
+        for row in load(root/"gnss.jsonl"):
+            if row["kind"]!="observation":continue
+            p=ref(row["stamp_ns"])
+            if p is not None:processed.append(np.asarray(row["xy"])-p["xyz"][:2])
     for row in ahrs_rows:
         if not row["valid"]:continue
         p=ref(row["stamp_ns"])
@@ -55,8 +56,8 @@ def evaluate(root,truth):
         angle=2*math.acos(min(1.,abs(error[0])))
         yr=yaw(qrel[[1,2,3,0]])-yaw(brel[[1,2,3,0]])
         att.append([angle,math.atan2(math.sin(yr),math.cos(yr))])
-    if len(raw)<5 or len(att)<5:raise ValueError("too few matched actual observations")
-    return dict(raw_gnss_matches=len(raw),raw_gnss_vs_base_rmse_xyz_m=rmse(raw),
+    if (include_gnss and len(raw)<5) or len(att)<5:raise ValueError("too few matched actual observations")
+    return dict(gnss_evaluated=include_gnss,raw_gnss_matches=len(raw),raw_gnss_vs_base_rmse_xyz_m=rmse(raw),
                 raw_gnss_relative_displacement_rmse_xyz_m=rmse(np.asarray(raw)-origin),
                 core_gnss_matches=len(processed),core_gnss_vs_base_rmse_xy_m=rmse(processed),
                 ahrs_matches=len(att),ahrs_initial_stamp_ns=initial_stamp,
@@ -66,6 +67,6 @@ def evaluate(root,truth):
                 ahrs_relative_rmse_rotation_yaw_rad=rmse(att),
                 fusion_admitted=False,limitations=["antenna lever arm not removed","IMU mount assumed parallel for diagnostic comparison","relative AHRS yaw within epochs; no alignment across gaps","single pilot recording"])
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--root",type=Path,required=True);p.add_argument("--truth",type=Path,required=True);a=p.parse_args()
-    result=evaluate(a.root,load(a.truth));(a.root/"metrics.json").write_text(json.dumps(result,indent=2)+"\n")
+    p=argparse.ArgumentParser();p.add_argument("--root",type=Path,required=True);p.add_argument("--truth",type=Path,required=True);p.add_argument("--ahrs-only",action="store_true");a=p.parse_args()
+    result=evaluate(a.root,load(a.truth),include_gnss=not a.ahrs_only);(a.root/"metrics.json").write_text(json.dumps(result,indent=2)+"\n")
     print("GNSS_AHRS_EVALUATION",json.dumps(result),flush=True)

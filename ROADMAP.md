@@ -12,6 +12,14 @@ No production feature promotion during baseline acceptance. Main release-only; M
 | M11.05 | partial pilots: faults, NIS admission, physical slip, flow, gyro and AHRS | independent seeds/platforms, noise/latency, recovery, validity, confidence and CPU/RSS |
 | M11.06 | TODO | owner review; no automatic release |
 
+## Owner decision 2026-12-02 — GNSS deferred (TODO)
+
+GNSS fusion, its calibration, multipath/outage/spoofing detection and recovery are explicitly deferred until the other odometry sources and baseline are completed. Do not tune GNSS gates or require GNSS replay acceptance for M11.03–M11.06. Raw GNSS capture and historical evidence (#63, #64) remain intact; no new GNSS-focused automatic runs. The active route-aware plan excludes all GNSS-derived masks, retaining dataset identities and an explicit historical opt-in. 300 planned captures unchanged; 3000 active physical masks before backend/policy expansion (3600 with historical GNSS). Legacy schema-1 matrix remains historical only.
+
+Jackal: wheel + raw IMU + RF2O. Ridgeback: wheel + raw IMU + both independent LiDARs. TB3: wheel + IMU + RF2O, with downward camera variant. X500: IMU-only propagation and no-IMU invalidity tests for current scope; absolute drift remains expected without external correction. Metric VIO or downward flow + height are future independent correction candidates, not assumed available. PX4 SITL may keep its own GNSS for the isolated flight controller; never supply its estimate as benchmark sensor evidence. Preserve raw GNSS bags and prior metrics, no production changes. Dedicated GNSS and mixed GNSS/inertial replay workflows manual-only; AHRS remains independently testable.
+
+Revisit GNSS as optional global/reference localization with its own integrity and recovery assessment, not a prerequisite for local odometry.
+
 ## Seed-zero evidence (run links, not blanket acceptance)
 - TB3 nine indoor routes [46460840755](https://github.com/ARDev1161/odom_benchmark/actions/runs/46460840755); outdoor failures retained, corrected three outdoor routes [46487218437](https://github.com/ARDev1161/odom_benchmark/actions/runs/46487218437).
 - Jackal/Ridgeback first eight [46497087312](https://github.com/ARDev1161/odom_benchmark/actions/runs/46497087312), remaining sixteen [46523732456](https://github.com/ARDev1161/odom_benchmark/actions/runs/46523732456).

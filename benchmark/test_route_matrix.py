@@ -18,6 +18,19 @@ class RouteMatrixTests(unittest.TestCase):
                 e=[e for e in p["evaluations"] if e["dataset_id"]==r["dataset_id"]]
                 self.assertTrue(all("imu_b" not in x["enabled"] for x in e))
         self.assertTrue(all(e["compatibility"]=="pending_explicit_backend_validation" for e in p["evaluations"]))
+    def test_deferred_gnss_preserves_capture_identity(self):
+        active=build(catalog(),5,variants=True)
+        historical=build(catalog(),5,variants=True,include_deferred=True)
+        self.assertEqual(active["recordings"],historical["recordings"])
+        self.assertEqual(active["deferred_physical_sources"],["gnss"])
+        self.assertEqual(len(active["evaluations"]),3000)
+        self.assertEqual(len(historical["evaluations"]),3600)
+        self.assertTrue(all("gnss" not in e["physical_enabled"] and "gnss" not in e["enabled"] for e in active["evaluations"]))
+        self.assertTrue(any("gnss" in e["enabled"] for e in historical["evaluations"]))
+        for r in active["recordings"]:
+            if r["robot"]=="x500":
+                masks=[e["enabled"] for e in active["evaluations"] if e["dataset_id"]==r["dataset_id"]]
+                self.assertCountEqual(masks,[[],["imu"]])
     def test_route_revision(self):
         c=catalog();a=build(c,1)
         c["routes"]["office"]["rooms"]["points"][1][1]+=.1
