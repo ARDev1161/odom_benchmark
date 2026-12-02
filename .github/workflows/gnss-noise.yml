@@ -1,11 +1,6 @@
 name: M11 GNSS controlled noise and outage
+# Deferred GNSS research: explicit manual reproduction only.
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - 'benchmark/gnss_noise.py'
-      - 'benchmark/check_gnss_noise.py'
-      - '.github/workflows/gnss-noise.yml'
   workflow_dispatch:
 permissions:
   contents: read

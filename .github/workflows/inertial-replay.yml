@@ -1,11 +1,6 @@
 name: M11 actual X500 inertial replay
+# Deferred GNSS research: explicit manual reproduction only.
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - 'benchmark/export_inertial.py'
-      - 'replay/inertial_replay.cpp'
-      - '.github/workflows/inertial-replay.yml'
   workflow_dispatch:
 permissions:
   contents: read
