@@ -3,6 +3,7 @@
 // LiDAR intervals were mapped to average twist; endpoint use is approximate.
 #include "odom/backends/mherb.hpp"
 #include "odom/fusion.hpp"
+#include "yaw_consensus.hpp"
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -59,9 +60,10 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z]");
+        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis|yaw_consensus|yaw_consensus_nis output.jsonl summary.json [flow_x flow_y flow_z]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        require(profile=="ungated"||profile=="lidar_nis","profile");
+        require(profile=="ungated"||profile=="lidar_nis"||profile=="yaw_consensus"||profile=="yaw_consensus_nis","profile");
+        const bool consensus=profile=="yaw_consensus"||profile=="yaw_consensus_nis";
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
         std::ifstream in(argv[1]);std::ofstream out(argv[5]),summary(argv[6]);
@@ -98,7 +100,7 @@ int main(int argc,char** argv){
             c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(c.model=="floor_flow_xy"?250000000:150000000);
             if(c.model=="lidar_twist_se2"){
                 c.report_innovation=true;
-                if(profile=="lidar_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
+                if(profile=="lidar_nis"||profile=="yaw_consensus_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
             }
             configs.push_back(c);
         }
@@ -106,13 +108,34 @@ int main(int argc,char** argv){
         std::map<std::string,std::uint64_t> seq,accepted,rejected,outliers;
         std::map<std::string,std::map<int,std::uint64_t>> statuses;
         Stamp initial=0;std::size_t ticks=0,valid=0,physical_vy=0;
+        std::set<std::string> lidar_family;
+        for(const auto& id:enabled)if(models.at(id)=="lidar_twist_se2")lidar_family.insert(id);
+        yaw_consensus::Policy policy(lidar_family);
+        std::map<std::string,std::uint64_t> yaw_inflated;
         out<<std::setprecision(17)<<std::boolalpha;
         auto begin=std::chrono::steady_clock::now();
         for(const auto& e:events){
             if(e.id!="clock"){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
-                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,noise(e)});
+                auto cov=noise(e);
+                if(consensus){
+                    using yaw_consensus::Culprit;
+                    Culprit family=Culprit::none;
+                    if(e.model=="wheel_twist"||e.model=="wheel_planar_twist"){
+                        family=Culprit::wheel;policy.wheel(e.t,e.v.back());
+                    }else if(e.model=="gyro_z"){
+                        family=Culprit::gyro;policy.gyro(e.t,e.v[0]);
+                    }else if(e.model=="lidar_twist_se2"){
+                        family=Culprit::lidar;policy.lidar(e.id,e.start,e.t,e.v[2]);
+                    }
+                    const double scale=policy.scale(e.t,family);
+                    if(scale>1.){
+                        cov.back()*=scale; // yaw is last axis of diagonal pilot covariance
+                        ++yaw_inflated[e.id];
+                    }
+                }
+                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,cov});
                 ++statuses[e.id][static_cast<int>(s)];
                 if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
@@ -152,7 +175,8 @@ int main(int argc,char** argv){
         for(const auto& id:enabled){
             if(comma)summary<<',';comma=true;
             summary<<'"'<<id<<"\":{\"attempted\":"<<seq[id]<<",\"accepted\":"<<accepted[id]
-                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"status_codes\":{";
+                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]
+                   <<",\"yaw_consensus_inflated\":"<<yaw_inflated[id]<<",\"status_codes\":{";
             bool sep=false;for(const auto& p:statuses[id]){if(sep)summary<<',';sep=true;summary<<'"'<<p.first<<"\":"<<p.second;}
             summary<<"}}";
         }
