@@ -55,6 +55,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake libeigen3-dev python3-numpy python3-opencv
           source /opt/ros/jazzy/setup.bash
           python3 -m unittest discover -s benchmark -p test_tb3_four_source_events.py -v
+          python3 -m unittest discover -s benchmark -p test_replay_window.py -v
           cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
           cmake --build build-rf2o -j2
           cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
@@ -77,6 +78,17 @@ jobs:
           # 16 masks + 8 lidar-containing NIS variants, for two backends.
           assert r["source_count"]==4 and r["case_count"]==48
           print("TB3_FOUR_SOURCE_COMPLETE",r["case_count"],"initial gauge unavailable",r["absolute_gauge_unavailable_cases"])
+          PY
+      - name: Explicit capture-ready replay with identical physical masks
+        run: |
+          python3 benchmark/replay_window.py --recording capture --events result/events --output result/ready-events
+          python3 benchmark/run_clearpath_replay_matrix.py --recording capture --events result/ready-events --executable build-replay/clearpath_replay --output result/ready-replay
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("result/ready-replay/matrix-report.json").read_text())
+          assert r["case_count"]==48 and r["absolute_gauge_unavailable_cases"]==0, "reference readiness still insufficient"
+          print("TB3_READY_REPLAY_COMPLETE",r["case_count"],"initial gauge unavailable",r["absolute_gauge_unavailable_cases"])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
