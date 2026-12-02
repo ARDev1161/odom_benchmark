@@ -1,0 +1,95 @@
+name: M11 causal LiDAR soft consistency replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/lidar-soft-consistency.yml'
+      - 'replay/lidar_consistency.hpp'
+      - 'replay/test_lidar_consistency.cpp'
+      - 'benchmark/replay_lidar_consistency.py'
+      - 'benchmark/test_replay_lidar_consistency.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {robot: turtlebot3, world: calibration_arena, route: cross_loop, capture_run: '46494636972', capture: actual-optical-flow-long-0, replay_run: '46782690487', replay: tb3-four-source-calibration_arena}
+          - {robot: turtlebot3, world: outdoor_course, route: terrain_loop, capture_run: '46494636972', capture: actual-optical-flow-long-3, replay_run: '46782690487', replay: tb3-four-source-outdoor_course}
+          - {robot: jackal, world: calibration_arena, route: cross_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-jackal-0, replay_run: '46770890131', replay: fresh-clearpath-replay-jackal-0}
+          - {robot: jackal, world: outdoor_course, route: terrain_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-jackal-3, replay_run: '46770890131', replay: fresh-clearpath-replay-jackal-3}
+          - {robot: ridgeback, world: calibration_arena, route: cross_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-ridgeback-4, replay_run: '46770890131', replay: fresh-clearpath-replay-ridgeback-4}
+          - {robot: ridgeback, world: outdoor_course, route: terrain_loop, capture_run: '46770890131', capture: fresh-clearpath-capture-ridgeback-7, replay_run: '46770890131', replay: fresh-clearpath-replay-ridgeback-7}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fast causal consistency and evaluator tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror replay/test_lidar_consistency.cpp -o /tmp/test-lidar-consistency
+          /tmp/test-lidar-consistency
+          python3 -m unittest discover -s benchmark -p test_replay_lidar_consistency.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.capture_run }}
+          name: ${{ matrix.item.capture }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.item.replay_run }}
+          name: ${{ matrix.item.replay }}
+          path: source-replay
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build exact libodom replay, no ROS/Gazebo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Paired nominal and competing-source fault cases
+        env:
+          ROBOT: ${{ matrix.item.robot }}
+          WORLD: ${{ matrix.item.world }}
+          ROUTE: ${{ matrix.item.route }}
+        run: |
+          if [[ "$ROBOT" == turtlebot3 ]]; then
+            root=capture
+            events=source-replay/ready-events
+          else
+            root=capture/recording
+            events=source-replay/events
+          fi
+          python3 benchmark/replay_lidar_consistency.py --recording "$root" --events "$events" --robot "$ROBOT" --world "$WORLD" --route "$ROUTE" --executable build-replay/clearpath_replay --output output
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("output/consistency-report.json").read_text())
+          assert r["case_count"]==34
+          assert len(r["paired_common_valid"])==14
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lidar-soft-${{ matrix.item.robot }}-${{ matrix.item.world }}
+          path: |
+            output/*report.json
+            output/*.summary.json
+          if-no-files-found: warn
