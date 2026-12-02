@@ -1,0 +1,55 @@
+name: M11 seed-one capture acceptance
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/seed1-capture-audit.yml'
+      - 'benchmark/capture_acceptance.py'
+      - 'benchmark/test_capture_acceptance.py'
+  workflow_dispatch:
+    inputs:
+      capture_run:
+        description: Original nominal matrix workflow run ID
+        type: string
+        default: '46703858419'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_capture_acceptance.py -v
+      - name: Check free disk space
+        run: df -h .
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.capture_run || '46703858419' }}
+          path: captures
+      - name: Strict verification of all 48 nominal cells
+        run: |
+          python3 benchmark/capture_acceptance.py --root captures --seeds 5 --seed 1 --output output/seed1.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from collections import Counter
+          r=json.loads(Path("output/seed1.json").read_text())
+          print("M11_SEED1_ACCEPTANCE",json.dumps({
+              "expected":r["expected"],"accepted":r["accepted"],
+              "by_robot":dict(Counter(c["robot"] for c in r["captures"])),
+              "coverage_complete":r["coverage_complete"],
+              "homogeneous_source_revision":r["homogeneous_source_revision"],
+              "missing_dataset_ids":r["missing_dataset_ids"],"rejected":r["rejected"],
+              "source_commits":r["source_commits"],"source_runs":r["source_runs"],
+              "duplicate_cells":r["duplicate_cells"],"reused_sensor_bag_cells":r["reused_sensor_bag_cells"]}))
+          if r["expected"]!=48 or not r["coverage_complete"] or not r["homogeneous_source_revision"]:
+              raise SystemExit("incomplete or heterogeneous seed-one data; keep report")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seed1-acceptance-manifest
+          path: output/
