@@ -3,6 +3,7 @@
 // LiDAR intervals were mapped to average twist; endpoint use is approximate.
 #include "odom/backends/mherb.hpp"
 #include "odom/fusion.hpp"
+#include "lidar_consistency.hpp"
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -59,9 +60,10 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z]");
+        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis|lidar_soft|lidar_soft_nis output.jsonl summary.json [flow_x flow_y flow_z]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        require(profile=="ungated"||profile=="lidar_nis","profile");
+        require(profile=="ungated"||profile=="lidar_nis"||profile=="lidar_soft"||profile=="lidar_soft_nis","profile");
+        const bool soft=profile=="lidar_soft"||profile=="lidar_soft_nis";
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
         std::ifstream in(argv[1]);std::ofstream out(argv[5]),summary(argv[6]);
@@ -98,7 +100,7 @@ int main(int argc,char** argv){
             c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(c.model=="floor_flow_xy"?250000000:150000000);
             if(c.model=="lidar_twist_se2"){
                 c.report_innovation=true;
-                if(profile=="lidar_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
+                if(profile=="lidar_nis"||profile=="lidar_soft_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
             }
             configs.push_back(c);
         }
@@ -106,13 +108,28 @@ int main(int argc,char** argv){
         std::map<std::string,std::uint64_t> seq,accepted,rejected,outliers;
         std::map<std::string,std::map<int,std::uint64_t>> statuses;
         Stamp initial=0;std::size_t ticks=0,valid=0,physical_vy=0;
+        lidar_consistency::Reference independent;
+        std::map<std::string,std::uint64_t> compared,inflated;
+        std::map<std::string,double> scale_sum,scale_max;
         out<<std::setprecision(17)<<std::boolalpha;
         auto begin=std::chrono::steady_clock::now();
         for(const auto& e:events){
             if(e.id!="clock"){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
-                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,noise(e)});
+                auto cov=noise(e);
+                if(soft&&e.model=="lidar_twist_se2"){
+                    const auto q=independent.compare(e.start,e.t,{e.v[0],e.v[1],e.v[2]});
+                    compared[e.id]+=q.axes>0;inflated[e.id]+=q.scale>1.000001;
+                    scale_sum[e.id]+=q.scale;scale_max[e.id]=std::max(scale_max[e.id],q.scale);
+                    for(auto& x:cov)x*=q.scale;
+                }
+                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,cov});
+                if(soft&&s==Status::ok){
+                    if(e.model=="wheel_twist")independent.wheel(e.t,e.v[0],{});
+                    if(e.model=="wheel_planar_twist")independent.wheel(e.t,e.v[0],e.v[1]);
+                    if(e.model=="gyro_z")independent.gyro(e.t,e.v[0]);
+                }
                 ++statuses[e.id][static_cast<int>(s)];
                 if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
@@ -152,7 +169,10 @@ int main(int argc,char** argv){
         for(const auto& id:enabled){
             if(comma)summary<<',';comma=true;
             summary<<'"'<<id<<"\":{\"attempted\":"<<seq[id]<<",\"accepted\":"<<accepted[id]
-                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"status_codes\":{";
+                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]
+                   <<",\"consistency_compared\":"<<compared[id]<<",\"consistency_inflated\":"<<inflated[id]
+                   <<",\"consistency_mean_scale\":"<<(seq[id]?scale_sum[id]/seq[id]:0.)
+                   <<",\"consistency_max_scale\":"<<scale_max[id]<<",\"status_codes\":{";
             bool sep=false;for(const auto& p:statuses[id]){if(sep)summary<<',';sep=true;summary<<'"'<<p.first<<"\":"<<p.second;}
             summary<<"}}";
         }
