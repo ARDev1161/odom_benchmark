@@ -35,11 +35,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s benchmark -p test_capture_reference.py -v
       - name: Install pinned ROS, official simulator and Nav2
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           mkdir -p capture
+          bash benchmark/select_ubuntu_mirror.sh | tee capture/ubuntu-mirror.log
           bash benchmark/setup_jazzy_pinned.sh
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-ament-cmake libeigen3-dev python3-yaml
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-ament-cmake libeigen3-dev python3-yaml 2>&1 | tee capture/apt-install.log
           dpkg-query -W 'ros-jazzy-*' > capture/ros-package-versions.tsv
       - name: Capture fresh long route with bound geometry and reference pre-roll
         run: |
