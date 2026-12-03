@@ -8,6 +8,10 @@ class LinearSlipTest(unittest.TestCase):
         x=bracket(d,150,250,100)
         self.assertEqual(x,([(150,(.5,)),(200,(1.,)),(250,(1.5,))],300))
         self.assertIsNone(bracket(d,150,250,99))
+    def test_epoch_boundary_rejected_before_interpolation(self):
+        d=series([(100,(0.,0.,0.,1)),(200,(0.,0.,0.,2)),(300,(0.,0.,0.,2))])
+        self.assertIsNone(bracket(d,150,250,100,same_epoch=True))
+        self.assertIsNotNone(bracket(d,200,250,100,same_epoch=True))
     def test_turn_lever_arm(self):
         p=dict(start_ns=1,stamp_ns=100000001,vx=.2,vy=2*math.sin(.05)*.17/.1,wz=1.)
         self.assertAlmostEqual(camera_base(p,.17,0)[1],0)

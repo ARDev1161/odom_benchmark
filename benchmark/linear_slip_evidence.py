@@ -22,12 +22,15 @@ def series(rows):
     if len(ts)<2 or any(a>=b for a,b in zip(ts,ts[1:])):raise ValueError("sample order")
     return ts,rows
 
-def bracket(data,lo,hi,maxgap):
+def bracket(data,lo,hi,maxgap,*,same_epoch=False):
     ts,rows=data
     i=bisect.bisect_right(ts,lo)-1;j=bisect.bisect_left(ts,hi)
     if i<0 or j==len(ts) or hi<=lo:return None
     chunk=rows[i:j+1]
     if any(v is None for _,v in chunk) or any(b[0]-a[0]>maxgap for a,b in zip(chunk,chunk[1:])):return None
+    # Do not interpolate the epoch ID or an attitude across a reset, even
+    # when the only retained samples would be interpolated endpoints.
+    if same_epoch and len({v[-1] for _,v in chunk})!=1:return None
     def interp(t,a,b):
         if a[0]==b[0]:return a[1]
         u=(t-a[0])/(b[0]-a[0])
@@ -100,7 +103,7 @@ def build_evidence(wheel,imu,pairs,mount):
         row.update(status="speed_only",wheel_vx=[wp[0],wq[0]],flow_vx=[cp[0],cq[0]],
                    speed_residual=[wp[0]-cp[0],wq[0]-cq[0]],available_ns=max(d,wp[1],wq[1]),modes={})
         for mode,data in imu.items():
-            br=bracket(data,t,u,20_000_000)
+            br=bracket(data,t,u,20_000_000,same_epoch=True)
             if br is None:continue
             samples,available=br
             # Epoch is carried as a fourth component; reject any transition.
@@ -110,8 +113,8 @@ def build_evidence(wheel,imu,pairs,mount):
             # This is a prerequisite for the shared rotation, not a new vote.
             angular_ok=True
             for f in (p,q):
-                z=bracket(data,f["start_ns"],f["stamp_ns"],20_000_000)
-                if z is None or len({v[3] for _,v in z[0]})!=1:angular_ok=False;break
+                z=bracket(data,f["start_ns"],f["stamp_ns"],20_000_000,same_epoch=True)
+                if z is None or z[0][0][1][3]!=samples[0][1][3]:angular_ok=False;break
                 _,ang=integrate(z[0]);row["available_ns"]=max(row["available_ns"],z[1])
                 if abs(ang/( (f["stamp_ns"]-f["start_ns"])/NS)-f["wz"])>.08:angular_ok=False;break
             if not angular_ok:continue
