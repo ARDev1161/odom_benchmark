@@ -3,6 +3,7 @@
 // LiDAR intervals were mapped to average twist; endpoint use is approximate.
 #include "odom/backends/mherb.hpp"
 #include "odom/fusion.hpp"
+#include "linear_trust.hpp"
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -62,9 +63,12 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
+        require(argc==7||argc==10||argc==19||argc==20,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        require(profile=="ungated"||profile=="lidar_nis","profile");
+        const bool inertial=profile=="linear_inertial";
+        const bool linear=profile=="linear_wheel"||profile=="linear_symmetric"||inertial;
+        require((argc==20)==inertial,"explicit inertial evidence file required");
+        require(profile=="ungated"||profile=="lidar_nis"||linear,"profile");
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
         std::ifstream in(argv[1]);std::ofstream out(argv[5]),summary(argv[6]);
@@ -90,7 +94,7 @@ int main(int argc,char** argv){
         auto frames=std::make_shared<Frames>();
         const bool joint=models.count("flow")&&models.at("flow")=="camera_twist_se2";
         require(bool(models.count("flow"))==(argc>=10),"explicit flow mount required only for flow-bearing capture");
-        require(joint==(argc==19),"explicit joint camera covariance required");
+        require(joint==(argc>=19),"explicit joint camera covariance required");
         std::vector<double> camera_cov;
         if(joint){
             for(int i=10;i<19;++i)camera_cov.push_back(scalar(argv[i]));
@@ -105,6 +109,22 @@ int main(int argc,char** argv){
             t.translation={scalar(argv[7]),scalar(argv[8]),scalar(argv[9])};
             frames->flow_mount=t;
         }
+        if(linear)require(joint&&enabled==std::set<std::string>{"flow","imu","wheel"}&&models.at("wheel")=="wheel_twist","linear experiment requires three differential sources");
+        linear_trust::Policy trust;
+        std::vector<std::pair<Stamp,std::string>> decisions;
+        if(inertial){
+            std::ifstream evidence(argv[19]);require(bool(evidence),"open inertial evidence");
+            std::string l;std::getline(evidence,l);require(l=="available_ns,culprit","evidence header");
+            while(std::getline(evidence,l)){
+                auto v=split(l);require(v.size()==2,"evidence row");
+                Stamp t=std::stoll(v[0]);require(t>0&&(decisions.empty()||t>decisions.back().first),"evidence order");
+                require(v[1]=="wheel"||v[1]=="flow"||v[1]=="none","evidence culprit");
+                decisions.emplace_back(t,v[1]);
+            }
+        }
+        std::size_t next_decision=0;
+        Stamp last_decision=0;std::string culprit="none";
+        std::map<std::string,std::uint64_t> scaled;
         Fusion fusion("base",std::move(backend),frames);
         std::vector<SourceConfig> configs;
         for(const auto& id:enabled){
@@ -126,7 +146,25 @@ int main(int argc,char** argv){
             if(e.id!="clock"){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
-                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,e.model=="camera_twist_se2"?camera_cov:noise(e)});
+                auto cov=e.model=="camera_twist_se2"?camera_cov:noise(e);
+                if(inertial){
+                    while(next_decision<decisions.size()&&decisions[next_decision].first<=e.t){
+                        last_decision=decisions[next_decision].first;culprit=decisions[next_decision].second;++next_decision;
+                    }
+                    if(last_decision&&e.t-last_decision<=1000000000LL&&e.id==culprit){
+                        linear_trust::inflate_vx(cov,e.v.size(),100.);++scaled[e.id];
+                    }
+                }else if(linear){
+                    if(e.id=="wheel")trust.wheel(e.t,e.v[0],e.v[1]);
+                    if(e.id=="flow"){
+                        trust.camera(e.start,e.t,e.v[0],e.v[2],scalar(argv[8]));
+                    }
+                    if(trust.disagree(e.t)&&(e.id=="wheel"||(profile=="linear_symmetric"&&e.id=="flow"))){
+                        linear_trust::inflate_vx(cov,e.v.size(),100.);
+                        ++scaled[e.id];
+                    }
+                }
+                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,cov});
                 ++statuses[e.id][static_cast<int>(s)];
                 if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
@@ -166,7 +204,7 @@ int main(int argc,char** argv){
         for(const auto& id:enabled){
             if(comma)summary<<',';comma=true;
             summary<<'"'<<id<<"\":{\"attempted\":"<<seq[id]<<",\"accepted\":"<<accepted[id]
-                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"status_codes\":{";
+                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"vx_scaled\":"<<scaled[id]<<",\"status_codes\":{";
             bool sep=false;for(const auto& p:statuses[id]){if(sep)summary<<',';sep=true;summary<<'"'<<p.first<<"\":"<<p.second;}
             summary<<"}}";
         }
