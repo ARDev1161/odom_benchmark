@@ -43,6 +43,9 @@ Event parse(const std::string& line){
     }else if((e.id=="lidar2d_0_laser"||e.id=="lidar2d_1_laser"||e.id=="lidar_base_scan")&&e.model=="lidar_twist_se2"){
         require(e.start>0&&e.t-e.start>=50000000&&e.t-e.start<=200000000,"LiDAR interval");
         e.v={scalar(f[4]),scalar(f[5]),scalar(f[6])};
+    }else if(e.id=="flow"&&e.model=="camera_twist_se2"){
+        require(e.start>0&&e.t-e.start>=25000000&&e.t-e.start<=150000000,"joint camera interval");
+        e.v={scalar(f[4]),scalar(f[5]),scalar(f[6])};
     }else if(e.id=="flow"&&e.model=="floor_flow_xy"){
         require(e.start>0&&e.t-e.start>=25000000&&e.t-e.start<=150000000&&f[6].empty(),"flow interval/payload");
         e.v={scalar(f[4]),scalar(f[5])};
@@ -59,7 +62,7 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z]");
+        require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
         require(profile=="ungated"||profile=="lidar_nis","profile");
         std::set<std::string> enabled;
@@ -85,8 +88,19 @@ int main(int argc,char** argv){
         require(register_mherb_ekf(registry)==Status::ok&&register_mherb_ukf(registry)==Status::ok,"register");
         auto backend=registry.create(backend_id);require(bool(backend),"backend");
         auto frames=std::make_shared<Frames>();
-        require(bool(models.count("flow"))==(argc==10),"explicit flow mount required only for flow-bearing capture");
-        if(argc==10){
+        const bool joint=models.count("flow")&&models.at("flow")=="camera_twist_se2";
+        require(bool(models.count("flow"))==(argc>=10),"explicit flow mount required only for flow-bearing capture");
+        require(joint==(argc==19),"explicit joint camera covariance required");
+        std::vector<double> camera_cov;
+        if(joint){
+            for(int i=10;i<19;++i)camera_cov.push_back(scalar(argv[i]));
+            const auto& c=camera_cov;
+            require(c[1]==c[3]&&c[2]==c[6]&&c[5]==c[7],"camera covariance symmetry");
+            const double minor=c[0]*c[4]-c[1]*c[1];
+            const double det=c[0]*(c[4]*c[8]-c[5]*c[5])-c[1]*(c[1]*c[8]-c[5]*c[2])+c[2]*(c[1]*c[5]-c[4]*c[2]);
+            require(c[0]>0&&minor>0&&det>0&&std::isfinite(det),"camera covariance positive definite");
+        }
+        if(argc>=10){
             Transform t;
             t.translation={scalar(argv[7]),scalar(argv[8]),scalar(argv[9])};
             frames->flow_mount=t;
@@ -95,7 +109,7 @@ int main(int argc,char** argv){
         std::vector<SourceConfig> configs;
         for(const auto& id:enabled){
             SourceConfig c{id,models.at(id),id=="flow"?"flow":"base","odom"};
-            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(c.model=="floor_flow_xy"?250000000:150000000);
+            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(id=="flow"?250000000:150000000);
             if(c.model=="lidar_twist_se2"){
                 c.report_innovation=true;
                 if(profile=="lidar_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
@@ -112,7 +126,7 @@ int main(int argc,char** argv){
             if(e.id!="clock"){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
-                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,noise(e)});
+                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,e.model=="camera_twist_se2"?camera_cov:noise(e)});
                 ++statuses[e.id][static_cast<int>(s)];
                 if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
@@ -139,7 +153,7 @@ int main(int argc,char** argv){
         if(!lidar&&!enabled.count("flow")&&
            !(enabled.count("wheel")&&models.at("wheel")=="wheel_planar_twist"))
             require(!physical_vy&&!valid,"false lateral observation/validity");
-        if(enabled.size()==1&&enabled.count("flow"))
+        if(enabled.size()==1&&enabled.count("flow")&&!joint)
             require(!valid,"flow-only lacks independent angular observation");
         rusage usage{};getrusage(RUSAGE_SELF,&usage);
         auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
