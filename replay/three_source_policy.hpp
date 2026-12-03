@@ -47,16 +47,32 @@ class Policy{
     History wheel_,gyro_;
     Time stamp_=0;std::string culprit_;
     bool wheel_blocked_=false;unsigned good_=0;
+    Time hold_ns_=0,corroborated_=0;std::string latched_;unsigned recovery_=0;
 public:
+    explicit Policy(Time hold_ns=0):hold_ns_(hold_ns){if(hold_ns<0)throw std::runtime_error("negative hold");}
     void wheel(Time t,double w){wheel_.push(t,w);}
     void gyro(Time t,double w){gyro_.push(t,w);}
     void camera(Time a,Time b,double w){
         if(b<=stamp_)throw std::runtime_error("camera interval order");
+        if(stamp_&&b-stamp_>250000000)recovery_=0;
         stamp_=b;culprit_.clear();
         auto x=wheel_.integral(a,b,100000000),y=gyro_.integral(a,b,30000000);
-        if(!x||!y||b<=a||!std::isfinite(w)){good_=0;return;}
+        if(!x||!y||b<=a||!std::isfinite(w)){good_=0;recovery_=0;return;}
         const double v=*x/(b-a),g=*y/(b-a);
         culprit_=classify(v,g,w);
+        const bool agreement=std::max({std::abs(v-g),std::abs(v-w),std::abs(g-w)})<=.08;
+        if(hold_ns_){
+            if(!culprit_.empty()){
+                recovery_=0;
+                if(!latched_.empty()&&b-corroborated_<=hold_ns_&&latched_!=culprit_){
+                    // Contradictory attribution: abstain, never accuse two sources.
+                    latched_.clear();corroborated_=0;
+                }else{latched_=culprit_;corroborated_=b;}
+            }else if(agreement){
+                if(recovery_<3)++recovery_;
+                if(recovery_>=3){latched_.clear();corroborated_=0;}
+            }else recovery_=0;
+        }
         if(culprit_=="wheel"){wheel_blocked_=true;good_=0;}
         else if(std::max({std::abs(v-g),std::abs(v-w),std::abs(g-w)})<=.08){
             if(good_<3)++good_;
@@ -65,6 +81,7 @@ public:
     }
     bool wheel_blocked()const{return wheel_blocked_;}
     std::string blame(Time now)const{
+        if(hold_ns_)return corroborated_>0&&now>=corroborated_&&now-corroborated_<=hold_ns_?latched_:std::string{};
         return stamp_>0&&now>=stamp_&&now-stamp_<=250000000?culprit_:std::string{};
     }
 };

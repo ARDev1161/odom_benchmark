@@ -65,8 +65,9 @@ int main(int argc,char** argv){
     try{
         require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis|ground_soft|ground_consensus|ground_combined output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        const bool soft=profile=="ground_soft"||profile=="ground_combined";
-        const bool consensus=profile=="ground_consensus"||profile=="ground_combined";
+        const Stamp latch_ns=profile=="ground_latch3"?3000000000LL:profile=="ground_latch10"?10000000000LL:0; 
+        const bool soft=profile=="ground_soft"||profile=="ground_combined"||latch_ns;
+        const bool consensus=profile=="ground_consensus"||profile=="ground_combined"||latch_ns;
         require(profile=="ungated"||profile=="lidar_nis"||soft||consensus,"profile");
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
@@ -127,7 +128,7 @@ int main(int argc,char** argv){
             SourceConfig c{"constraint","nonholonomic_lateral","base","odom"};c.freshness_timeout_ns=100000000;configs.push_back(c);
         }
         require(fusion.configure_sources(configs)==Status::ok,"source config");
-        three_source::Policy policy;
+        three_source::Policy policy(latch_ns);
         std::map<std::string,Stamp> last_accepted;
         std::optional<Stamp> prior;
         std::uint64_t prior_seq=0,prior_updates=0,modeled_ticks=0;
