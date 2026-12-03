@@ -1,0 +1,23 @@
+name: M11 plane aware optical flow geometry
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/plane-aware-flow.yml'
+      - 'benchmark/plane_aware_flow.py'
+      - 'benchmark/test_plane_aware_flow.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-opencv python3-numpy
+          /usr/bin/python3 -c 'import cv2,numpy'
+          /usr/bin/python3 -m unittest discover -s benchmark -p test_plane_aware_flow.py -v
+          /usr/bin/python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
