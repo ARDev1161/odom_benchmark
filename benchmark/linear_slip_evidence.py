@@ -154,7 +154,16 @@ def run(root,out,profile,seed):
         seen.add(name)
     if seen!=required or sha(root/"truth.jsonl")!=rec["file_sha256"]["truth.jsonl"]:raise ValueError("provenance")
     g=geometry(root/"world.sdf","calibration_arena")
-    if treatment["imu_mount_m"]!=[0.,0.,0.]:raise ValueError("unsupported IMU lever arm")
+    # geometry() verifies the actual pinned SDF link/sensor origin. The
+    # historical treatment/export sidecar mistakenly used the fixed joint
+    # anchor as the lever arm (later corrected in turtlebot3.assert_imu_origin).
+    # The historical CSV stores raw specific force and gyro, not corrected a.
+    historical_mount=treatment["imu_mount_m"]
+    if historical_mount not in ([0.,0.,0.],[-.032,0.,.068]):
+        raise ValueError("unknown historical IMU mount metadata")
+    imu_meta=json.loads((root/"imu_full.json").read_text())
+    if imu_meta.get("truth_input") is not False or imu_meta.get("orientation_msg_used") is not False or imu_meta.get("lever_arm_m")!=historical_mount:
+        raise ValueError("historical raw IMU identity")
     raw=list(csv.DictReader((root/"raw.csv").open()))
     wheel=series([(int(r["stamp_ns"]),((float(r["v0"])+float(r["v1"]))*g["radius_m"]/2,)) for r in raw if r["kind"]=="wheel"])
     pairs=load(root/"raw.flow.jsonl")
@@ -173,6 +182,8 @@ def run(root,out,profile,seed):
     (out/"evidence.jsonl").write_text("".join(json.dumps(r,allow_nan=False)+"\n" for r in evidence))
     report=dict(profile=profile,seed=seed,**evaluate(evidence,load(root/"truth.jsonl")),
                 scope="diagnostic only: wheel speed error proxy, not contact truth; gyro-dependent delta comparisons, not source-independent votes",
+                imu_mount_from_sdf_m=[0.,0.,0.],historical_mount_metadata_m=historical_mount,
+                attitude_policy="historical raw AHRS/coast, not current planar gravity gate",
                 flow_pair_sha256=sha(root/"raw.flow.jsonl"),evidence_sha256=sha(out/"evidence.jsonl"))
     (out/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
     print("LINEAR_SLIP_EVIDENCE",json.dumps(report,allow_nan=False),flush=True)
