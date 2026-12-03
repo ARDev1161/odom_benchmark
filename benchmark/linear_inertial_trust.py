@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 from linear_slip_evidence import series,corrected_imu,build_evidence
 from evaluator import load
+from interval_inertial_evidence import replace_modes
 
 NS=1_000_000_000
 
@@ -44,7 +45,7 @@ def decisions(evidence):
             last=t
     return result
 
-def generate(root,data,mount,path):
+def generate(root,data,mount,path,*,interval=False):
     raw=load(root/"raw.flow.jsonl")
     camera={int(r["stamp_ns"]):r for r in data if r["source"]=="flow"}
     wheel=series([(int(r["stamp_ns"]),(float(r["vx"]),)) for r in data if r["source"]=="wheel"])
@@ -68,6 +69,7 @@ def generate(root,data,mount,path):
             samples.append((int(r["stamp_ns"]),None if v is None else (*v,float(r["epoch"]))))
         imu[mode]=series(samples)
     evidence=build_evidence(wheel,imu,pairs,mount)
+    if interval:evidence=replace_modes(evidence,wheel,imu,pairs,mount)
     d=decisions(evidence)
     with path.open("w",newline="") as f:
         w=csv.writer(f,lineterminator="\n");w.writerow(("available_ns","culprit"));w.writerows(d)

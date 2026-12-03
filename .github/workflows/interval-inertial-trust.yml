@@ -1,0 +1,70 @@
+name: M11 interval inertial trust replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/interval-inertial-trust.yml'
+      - 'benchmark/linear_interval_replay.py'
+      - 'benchmark/interval_inertial_evidence.py'
+      - 'benchmark/test_interval_inertial_evidence.py'
+      - 'benchmark/linear_inertial_trust.py'
+      - 'benchmark/test_linear_inertial_trust.py'
+      - 'replay/linear_trust.hpp'
+      - 'replay/test_linear_trust.cpp'
+      - 'replay/clearpath_replay.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [dry, low, asymmetric]
+        seed: [0,1]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          g++ -std=c++17 -Wall -Wextra -Werror replay/test_linear_trust.cpp -o /tmp/linear-trust
+          /tmp/linear-trust
+          python3 -m unittest discover -s benchmark -p test_linear_inertial_trust.py -v
+          python3 -m unittest discover -s benchmark -p test_interval_inertial_evidence.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46551508213'
+          name: physical-slip-${{ matrix.profile }}-${{ matrix.seed }}
+          path: capture
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - run: |
+          python3 benchmark/linear_interval_replay.py --recording capture --output result --executable build-replay/clearpath_replay --profile "${{ matrix.profile }}" --seed "${{ matrix.seed }}"
+          python3 -c 'import json; assert json.load(open("result/report.json"))["case_count"]==30'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linear-interval-${{ matrix.profile }}-${{ matrix.seed }}
+          path: |
+            result/report.json
+            result/*.summary.json
+            result/*.evidence.csv
+          if-no-files-found: warn
