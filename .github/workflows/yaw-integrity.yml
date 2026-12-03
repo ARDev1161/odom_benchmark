@@ -1,0 +1,41 @@
+name: M11 yaw integrity audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/yaw-integrity.yml'
+      - 'benchmark/yaw_integrity.py'
+      - 'benchmark/test_yaw_integrity.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {world: calibration_arena, route: cross_loop}
+          - {world: warehouse, route: serpentine}
+          - {world: office, route: lower_loop}
+          - {world: outdoor_course, route: terrain_loop}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_yaw_integrity.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46782690487'
+          name: tb3-four-source-${{ matrix.item.world }}
+          path: capture
+      - run: python3 benchmark/yaw_integrity.py --events capture/ready-events --raw capture/events/raw.flow.jsonl --world "${{ matrix.item.world }}" --route "${{ matrix.item.route }}" --output result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yaw-integrity-${{ matrix.item.world }}
+          path: result/
+          if-no-files-found: warn
