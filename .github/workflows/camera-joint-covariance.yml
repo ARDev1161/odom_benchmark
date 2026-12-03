@@ -1,0 +1,65 @@
+name: M11 camera joint covariance audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/camera-joint-covariance.yml'
+      - 'benchmark/camera_joint_covariance.py'
+      - 'benchmark/test_camera_joint_covariance.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {world: calibration_arena, route: cross_loop, capture: actual-optical-flow-long-0}
+          - {world: warehouse, route: serpentine, capture: actual-optical-flow-long-1}
+          - {world: office, route: lower_loop, capture: actual-optical-flow-long-2}
+          - {world: outdoor_course, route: terrain_loop, capture: actual-optical-flow-long-3}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_camera_joint_covariance.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46494636972'
+          name: ${{ matrix.item.capture }}
+          path: capture
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46782690487'
+          name: tb3-four-source-${{ matrix.item.world }}
+          path: source-replay
+      - name: Evaluate matched camera-origin velocity and yaw residuals
+        env:
+          WORLD: ${{ matrix.item.world }}
+          ROUTE: ${{ matrix.item.route }}
+        run: |
+          python3 benchmark/camera_joint_covariance.py route --recording capture --events source-replay/ready-events --raw source-replay/events/raw.flow.jsonl --world "$WORLD" --route "$ROUTE" --output output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joint-covariance-${{ matrix.item.world }}
+          path: output/
+  holdout:
+    needs: route
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: joint-covariance-*
+          path: reports
+      - run: python3 benchmark/camera_joint_covariance.py aggregate --root reports --output output/holdout.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joint-covariance-holdout
+          path: output/
