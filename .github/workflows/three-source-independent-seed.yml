@@ -1,0 +1,105 @@
+name: M11 three source independent seed
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/three-source-independent-seed.yml'
+      - 'benchmark/tb3_three_source_events.py'
+      - 'benchmark/test_tb3_three_source_events.py'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: New simulation and texture seed (nonzero)
+        type: number
+        default: 3
+permissions:
+  contents: read
+jobs:
+  fresh-capture-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {world: calibration_arena, route: cross_loop}
+          - {world: warehouse, route: serpentine}
+          - {world: office, route: lower_loop}
+          - {world: outdoor_course, route: terrain_loop}
+    env:
+      SEED: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.seed) || '3' }}
+      WORLD: ${{ matrix.item.world }}
+      ROUTE: ${{ matrix.item.route }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Install pinned simulator dependencies
+        timeout-minutes: 70
+        run: |
+          test "$SEED" -gt 0 && test "$SEED" -le 100
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
+      - name: Fresh long route and capture provenance
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 -m unittest discover -s benchmark -p test_tb3_three_source_events.py -v
+          python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+          bash benchmark/run_flow.sh upstream/turtlebot3 capture "$WORLD" "$ROUTE" "$SEED"
+          python3 benchmark/capture_provenance.py --root capture --robot turtlebot3 --world "$WORLD" --route "$ROUTE" --seed "$SEED" --profile downward_camera
+          sha256sum capture/floor_texture.png capture/world.sdf > capture/texture-world.sha256
+          dpkg-query -W 'ros-jazzy-*' > capture/ros-package-versions.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: three-source-seed-${{ env.SEED }}-${{ matrix.item.world }}-capture
+          path: capture/
+          compression-level: 0
+          if-no-files-found: warn
+      - name: Recompute only three source events and readiness
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/tb3_three_source_events.py --recording capture --world "$WORLD" --route "$ROUTE" --seed "$SEED" --output result/events
+          python3 benchmark/replay_window.py --recording capture --events result/events --output result/ready-events
+      - name: Build frozen fusion candidate
+        run: |
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Repeat frozen fault policy on independent seed
+        run: |
+          python3 benchmark/three_source_yaw_latch.py --recording capture --events result/ready-events --raw result/events/raw.flow.jsonl --world "$WORLD" --route "$ROUTE" --executable build-replay/clearpath_replay --output result/replay
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          r=json.loads(Path("result/replay/three-source-yaw-latch-report.json").read_text())
+          m=json.loads(Path("result/ready-events/events.json").read_text())
+          assert r["case_count"]==90 and r["seed"]==int(os.environ["SEED"])
+          assert set(m["sources"])=={"wheel","imu","flow"}
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: three-source-seed-${{ env.SEED }}-${{ matrix.item.world }}-replay
+          path: |
+            result/events/
+            result/ready-events/
+            result/replay/*report.json
+            result/replay/*.summary.json
+          if-no-files-found: warn
