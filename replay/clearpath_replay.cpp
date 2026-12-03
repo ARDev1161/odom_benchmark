@@ -63,9 +63,11 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
+        require(argc==7||argc==10||argc==19||argc==20,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        const bool linear=profile=="linear_wheel"||profile=="linear_symmetric";
+        const bool inertial=profile=="linear_inertial";
+        const bool linear=profile=="linear_wheel"||profile=="linear_symmetric"||inertial;
+        require((argc==20)==inertial,"explicit inertial evidence file required");
         require(profile=="ungated"||profile=="lidar_nis"||linear,"profile");
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
@@ -92,7 +94,7 @@ int main(int argc,char** argv){
         auto frames=std::make_shared<Frames>();
         const bool joint=models.count("flow")&&models.at("flow")=="camera_twist_se2";
         require(bool(models.count("flow"))==(argc>=10),"explicit flow mount required only for flow-bearing capture");
-        require(joint==(argc==19),"explicit joint camera covariance required");
+        require(joint==(argc>=19),"explicit joint camera covariance required");
         std::vector<double> camera_cov;
         if(joint){
             for(int i=10;i<19;++i)camera_cov.push_back(scalar(argv[i]));
@@ -109,6 +111,19 @@ int main(int argc,char** argv){
         }
         if(linear)require(joint&&enabled==std::set<std::string>{"flow","imu","wheel"}&&models.at("wheel")=="wheel_twist","linear experiment requires three differential sources");
         linear_trust::Policy trust;
+        std::vector<std::pair<Stamp,std::string>> decisions;
+        if(inertial){
+            std::ifstream evidence(argv[19]);require(bool(evidence),"open inertial evidence");
+            std::string l;std::getline(evidence,l);require(l=="available_ns,culprit","evidence header");
+            while(std::getline(evidence,l)){
+                auto v=split(l);require(v.size()==2,"evidence row");
+                Stamp t=std::stoll(v[0]);require(t>0&&(decisions.empty()||t>decisions.back().first),"evidence order");
+                require(v[1]=="wheel"||v[1]=="flow"||v[1]=="none","evidence culprit");
+                decisions.emplace_back(t,v[1]);
+            }
+        }
+        std::size_t next_decision=0;
+        Stamp last_decision=0;std::string culprit="none";
         std::map<std::string,std::uint64_t> scaled;
         Fusion fusion("base",std::move(backend),frames);
         std::vector<SourceConfig> configs;
@@ -132,7 +147,14 @@ int main(int argc,char** argv){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
                 auto cov=e.model=="camera_twist_se2"?camera_cov:noise(e);
-                if(linear){
+                if(inertial){
+                    while(next_decision<decisions.size()&&decisions[next_decision].first<=e.t){
+                        last_decision=decisions[next_decision].first;culprit=decisions[next_decision].second;++next_decision;
+                    }
+                    if(last_decision&&e.t-last_decision<=1000000000LL&&e.id==culprit){
+                        linear_trust::inflate_vx(cov,e.v.size(),100.);++scaled[e.id];
+                    }
+                }else if(linear){
                     if(e.id=="wheel")trust.wheel(e.t,e.v[0],e.v[1]);
                     if(e.id=="flow"){
                         trust.camera(e.start,e.t,e.v[0],e.v[2],scalar(argv[8]));
