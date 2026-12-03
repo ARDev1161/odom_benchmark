@@ -1,0 +1,37 @@
+name: M11 linear slip evidence audit
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/linear-slip-evidence.yml'
+      - 'benchmark/linear_slip_evidence.py'
+      - 'benchmark/test_linear_slip_evidence.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [dry, low, asymmetric]
+        seed: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_linear_slip_evidence.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46551508213'
+          name: physical-slip-${{ matrix.profile }}-${{ matrix.seed }}
+          path: capture
+      - run: python3 benchmark/linear_slip_evidence.py --recording capture --profile "${{ matrix.profile }}" --seed "${{ matrix.seed }}" --output result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linear-slip-${{ matrix.profile }}-${{ matrix.seed }}
+          path: result/
