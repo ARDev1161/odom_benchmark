@@ -163,8 +163,9 @@ int main(int argc,char** argv){
             const bool wheel_fresh=fresh_source("wheel",100000000),flow_fresh=fresh_source("flow",250000000);
             // Only a configured differential base, with fresh accepted wheel
             // evidence; no fake sensor, no prior during total physical outage.
-            // Combined variant abstains from fallback if recent consensus blames wheel.
-            const bool permit=soft&&wheel_fresh&&!flow_fresh&&(!consensus||policy.blame(e.t)!="wheel");
+            // Combined variant latches wheel yaw disagreement until three distinct
+            // supported agreeing camera intervals; camera loss does not clear it.
+            const bool permit=soft&&wheel_fresh&&!flow_fresh&&(!consensus||!policy.wheel_blocked());
             if(prior&&!permit){require(fusion.reset_source("constraint")==Status::ok,"retire constraint");prior.reset();}
             if(permit&&(!prior||e.t-*prior>=50000000)){
                 auto h=fusion.source("constraint");require(bool(h),"constraint handle");

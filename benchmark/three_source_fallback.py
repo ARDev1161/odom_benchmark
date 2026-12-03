@@ -16,58 +16,7 @@ from replay_joint_camera import camera_pairs, derive, HEADER
 from run_clearpath_replay_matrix import score
 from replay_window import trajectory_integrity
 
-SOURCES=("flow","imu","wheel")
-AGE={"flow":250_000_000,"imu":150_000_000,"wheel":150_000_000}
-NS=1_000_000_000
-COV=[.0025,0,0,0,.0025,0,0,0,.01]
-
-def masks():
-    return [c for n in range(4) for c in itertools.combinations(SOURCES,n)]
-
-def remove(rows,disabled,start,end):
-    if not set(disabled)<=set(SOURCES) or not 0<start<end:
-        raise ValueError("outage parameters")
-    out=[];removed=Counter()
-    for r in rows:
-        k=r["source"];t=int(r["stamp_ns"]);a=int(r["start_ns"])
-        # Remove intervals intersecting the outage, not only end stamps.
-        if k in disabled and t>=start and (a or t)<end:
-            removed[k]+=1
-        else:out.append(r)
-    if any(not removed[k] for k in disabled):raise ValueError("outage not exercised")
-    return out,removed
-
-def audit(rows,est,selected,start,end):
-    last={};i=0;phases={k:Counter() for k in ("before","during","after")}
-    previous=None;last_valid=None;first_gap=None;after_gap_valid=0
-    recovery=None;gap_runs=[];run=None
-    for e in est:
-        t=e["stamp_ns"]
-        if previous is not None and t<=previous:raise ValueError("clock order")
-        previous=t
-        while i<len(rows) and int(rows[i]["stamp_ns"])<=t:
-            r=rows[i];i+=1;k=r["source"]
-            if k in selected:last[k]=int(r["stamp_ns"])
-        phase="before" if t<start else "during" if t<end else "after"
-        c=phases[phase];c["ticks"]+=1
-        fresh={k for k in selected if k in last and t-last[k]<=AGE[k]}
-        c["arrival:"+("+".join(sorted(fresh)) or "none")]+=1
-        if e["trajectory_gap"] and first_gap is None:first_gap=t
-        if e["valid"]:
-            c["valid"]+=1;last_valid=t
-            if first_gap is not None:after_gap_valid+=1
-            if t>=end and recovery is None:recovery=t-end
-            if run is not None:gap_runs.append((run,t));run=None
-        else:
-            if run is None:run=t
-            c["invalid"]+=1
-            reason="sticky_gap" if e["trajectory_gap"] else "no_fresh_arrival" if not fresh else "flow_not_fresh" if "flow" in selected and "flow" not in fresh else "other_or_observability"
-            c["invalid:"+reason]+=1
-    if run is not None:gap_runs.append((run,previous))
-    return dict(phases=phases,first_gap_ns=first_gap,last_valid_ns=last_valid,
-                valid_after_gap_ticks=after_gap_valid,first_valid_after_window_ns=recovery,
-                longest_invalid_clock_run_ns=max((b-a for a,b in gap_runs),default=0),
-                interpretation="arrival freshness only; not per-event acceptance or proof of causality")
+from three_source_continuity import SOURCES, NS, COV, remove, audit
 
 def run(root,events,raw,exe,out,world,route):
     rec=json.loads((root/"recording.json").read_text())

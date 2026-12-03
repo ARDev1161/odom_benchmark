@@ -20,7 +20,7 @@ public:
         q_.push_back({t,v});
         while(q_.size()>1&&q_[1].t<t-500000000)q_.pop_front();
     }
-    std::optional<double> mean(Time a,Time b,Time age)const{
+    std::optional<double> integral(Time a,Time b,Time age)const{
         if(a<=0||b<=a||q_.empty())return {};
         auto i=std::upper_bound(q_.begin(),q_.end(),a,[](Time t,const Sample& s){return t<s.t;});
         if(i==q_.begin())return {};
@@ -31,7 +31,7 @@ public:
             total+=(end-a)*i->v;a=end;
             if(a<b)i=next;
         }
-        // Caller needs the full original interval duration, so use separate integral API below.
+        // Divide by the original interval duration at the call site.
         return total;
     }
 };
@@ -46,14 +46,24 @@ inline std::string classify(double w,double g,double c){
 class Policy{
     History wheel_,gyro_;
     Time stamp_=0;std::string culprit_;
+    bool wheel_blocked_=false;unsigned good_=0;
 public:
     void wheel(Time t,double w){wheel_.push(t,w);}
     void gyro(Time t,double w){gyro_.push(t,w);}
     void camera(Time a,Time b,double w){
+        if(b<=stamp_)throw std::runtime_error("camera interval order");
         stamp_=b;culprit_.clear();
-        auto x=wheel_.mean(a,b,100000000),y=gyro_.mean(a,b,30000000);
-        if(x&&y&&b>a)culprit_=classify(*x/(b-a),*y/(b-a),w);
+        auto x=wheel_.integral(a,b,100000000),y=gyro_.integral(a,b,30000000);
+        if(!x||!y||b<=a||!std::isfinite(w)){good_=0;return;}
+        const double v=*x/(b-a),g=*y/(b-a);
+        culprit_=classify(v,g,w);
+        if(culprit_=="wheel"){wheel_blocked_=true;good_=0;}
+        else if(std::max({std::abs(v-g),std::abs(v-w),std::abs(g-w)})<=.08){
+            if(good_<3)++good_;
+            if(good_>=3)wheel_blocked_=false;
+        }else good_=0;
     }
+    bool wheel_blocked()const{return wheel_blocked_;}
     std::string blame(Time now)const{
         return stamp_>0&&now>=stamp_&&now-stamp_<=250000000?culprit_:std::string{};
     }
