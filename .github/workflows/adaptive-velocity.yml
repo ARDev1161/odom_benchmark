@@ -1,0 +1,60 @@
+name: M11 adaptive velocity prediction A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'benchmark/adaptive_velocity.py'
+      - 'benchmark/test_adaptive_velocity.py'
+      - '.github/workflows/adaptive-velocity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        capture: [dry-0, dry-1, low-0, low-1, asymmetric-0, asymmetric-1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_adaptive_velocity.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46551508213
+          name: physical-slip-${{ matrix.capture }}
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46558353161
+          name: bridge-${{ matrix.capture }}
+          path: bridge
+      - name: Prediction without truth and independent evaluation
+        run: |
+          mkdir -p results
+          sha256sum recording/raw.csv recording/windows.jsonl bridge/gyro_coast.predictions.jsonl > results/predictor-inputs.sha256
+          python3 benchmark/adaptive_velocity.py predict --raw recording/raw.csv --windows recording/windows.jsonl --predictions bridge/gyro_coast.predictions.jsonl --output results/predicted.jsonl
+          python3 benchmark/adaptive_velocity.py evaluate --truth recording/truth.jsonl --predictions results/predicted.jsonl --output results/evaluated.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adaptive-${{ matrix.capture }}
+          path: results/
+  aggregate:
+    needs: compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: adaptive-*
+          path: collected
+      - run: python3 benchmark/adaptive_velocity.py aggregate --root collected --output comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adaptive-summary
+          path: comparison.json
