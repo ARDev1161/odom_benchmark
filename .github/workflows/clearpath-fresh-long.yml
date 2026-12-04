@@ -1,0 +1,122 @@
+name: M11 Clearpath fresh long capture and replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/clearpath-fresh-long.yml'
+      - 'benchmark/capture_reference.py'
+      - 'benchmark/test_capture_reference.py'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Independent Gazebo seed
+        type: number
+        default: 2
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture-and-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        robot: [jackal, ridgeback]
+        route: [calibration_arena/cross_loop, warehouse/serpentine, office/lower_loop, outdoor_course/terrain_loop]
+    env:
+      ROBOT: ${{ matrix.robot }}
+      ROUTE: ${{ matrix.route }}
+      SEED: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.seed) || '2' }}
+      M11_CAPTURE_STATIC_MOUNTS: '1'
+      M11_CAPTURE_REFERENCE_PREROLL: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_capture_reference.py -v
+      - name: Install pinned ROS, official simulator and Nav2
+        timeout-minutes: 70
+        run: |
+          set -o pipefail
+          mkdir -p capture
+          bash benchmark/select_ubuntu_mirror.sh | tee capture/ubuntu-mirror.log
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-ament-cmake libeigen3-dev python3-yaml 2>&1 | tee capture/apt-install.log
+          dpkg-query -W 'ros-jazzy-*' > capture/ros-package-versions.tsv
+      - name: Capture fresh long route with bound geometry and reference pre-roll
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_clearpath.sh "$ROBOT" "${ROUTE%/*}" capture/recording "${ROUTE#*/}" "$SEED"
+          python3 benchmark/capture_provenance.py --root capture/recording --robot "$ROBOT" --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED"
+          python3 benchmark/audit_clearpath_mounts.py --recording capture/recording --robot "$ROBOT" --output capture/mount-audit
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("capture/recording/recording.json").read_text())
+          assert r["reference_preroll"]["initial_truth_covered"]
+          assert "static-mounts.jsonl" in r["file_sha256"]
+          assert "route-result.json" in r["file_sha256"]
+          assert any(k.startswith("setup/") and k.endswith("control.yaml") for k in r["file_sha256"])
+          print("FRESH_REFERENCE_SUPPORT",json.dumps(r["reference_preroll"]))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-clearpath-capture-${{ matrix.robot }}-${{ strategy.job-index }}
+          path: capture/
+          compression-level: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned actual RF2O and libodom
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Produce actual wheel, gyro and independent LiDAR events
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result/pairs result/events
+          python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "result/pairs/$f-sensor-pairs.csv" > "result/pairs/$f-rf2o.log" 2>&1
+          done
+          python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output result/pairs
+          python3 benchmark/clearpath_replay_events.py --recording capture/recording --scans scans --pairs result/pairs --robot "$ROBOT" --output result/events
+          cp scans/scan-sources.json result/
+          for repo in libodom rf2o kalman; do git -C "upstream/$repo" rev-parse HEAD > "result/$repo-revision.txt"; done
+      - name: Replay all compatible masks with separate truth evaluator
+        run: |
+          python3 benchmark/run_clearpath_replay_matrix.py --recording capture/recording --events result/events --executable build-replay/clearpath_replay --output result/replay
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          r=json.loads(Path("result/replay/matrix-report.json").read_text())
+          expected=24 if os.environ["ROBOT"]=="jackal" else 56
+          assert r["case_count"]==expected
+          assert r["absolute_gauge_unavailable_cases"]==0, "initial evaluator reference still missing"
+          print("FRESH_LONG_REPLAY_COMPLETE",r["case_count"],"initial gauge misses",r["absolute_gauge_unavailable_cases"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-clearpath-replay-${{ matrix.robot }}-${{ strategy.job-index }}
+          path: result/
