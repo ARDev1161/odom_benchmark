@@ -32,6 +32,7 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--seconds",type=float,default=24)
     p.add_argument("--seed",type=int,default=0)
+    p.add_argument("--settle-seconds",type=int,choices=(0,4),default=0,help="additional stationary sim-time preflight; fixed maneuver sequence unchanged")
     p.add_argument("--route-mode",action="store_true")
     a=p.parse_args()
     if a.route_mode or a.seconds!=24:raise ValueError("short physical slip pilot uses a fixed 24 second open-loop sequence")
@@ -45,7 +46,7 @@ def main():
     rclpy.init();node=rclpy.create_node("benchmark_capture")
     pub=node.create_publisher(Twist,"/cmd_vel",10)
     counts={k:0 for k in TOPICS};spans={};truth=[];joints={};frames={};joint_velocity_samples=0
-    state={"now":None,"start":None,"done":False}
+    state={"now":None,"start":None,"done":False,"ready":None}
     commands=[];last_command=None
     # All treatments use exactly the same predeclared commands in sim time.
     # Includes a true stationary interval for initial tilt and repeated
@@ -90,6 +91,9 @@ def main():
             if state["now"] is None:continue
             if state["start"] is None:
                 if not truth or any(counts[k]<2 for k in TOPICS):continue
+                if state["ready"] is None:state["ready"]=state["now"]
+                if state["now"]-state["ready"]<a.settle_seconds*1_000_000_000:
+                    pub.publish(Twist());continue
                 state["start"]=state["now"]
                 if a.route_mode:(a.output/"route-ready").touch()
             elapsed=(state["now"]-state["start"])/1e9
@@ -118,6 +122,7 @@ def main():
         report={"completed":state["done"],"seed":a.seed,"counts":counts,
                 "frames":{k:sorted(v) for k,v in frames.items()},"joint_velocity_samples":joint_velocity_samples,
                 "motion_start_ns":state["start"],"motion_end_ns":state["now"],
+                "settle_seconds":a.settle_seconds,"preflight_ready_ns":state["ready"],
                 "sensor_span_s":{k:(v[1]-v[0])/1e9 for k,v in spans.items()},
                 "truth_samples":len(truth),"displacement_m":distance,
                 "wheel_joints_changed":wheel_changed,"wall_s":time.monotonic()-start_wall}
