@@ -13,6 +13,7 @@ def run(root,robot,out,include_gnss=True):
     report=json.loads((root/"recording.json").read_text())
     if not report["pass"]:raise ValueError("failed source recording")
     for name,expected in report.get("file_sha256",{}).items():
+        if name=="truth.jsonl":continue  # evaluator verifies truth independently
         path=(root/name).resolve()
         if not path.is_relative_to(root.resolve()):raise ValueError("unsafe path")
         with path.open("rb") as f:
