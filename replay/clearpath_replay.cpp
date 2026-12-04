@@ -3,6 +3,7 @@
 // LiDAR intervals were mapped to average twist; endpoint use is approximate.
 #include "odom/backends/mherb.hpp"
 #include "odom/fusion.hpp"
+#include "three_source_policy.hpp"
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -62,9 +63,12 @@ std::vector<double> noise(const Event& e){
 }
 int main(int argc,char** argv){
     try{
-        require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
+        require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis|ground_soft|ground_consensus|ground_combined output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        require(profile=="ungated"||profile=="lidar_nis","profile");
+        const Stamp latch_ns=profile=="ground_latch3"?3000000000LL:profile=="ground_latch10"?10000000000LL:0; 
+        const bool soft=profile=="ground_soft"||profile=="ground_combined"||latch_ns;
+        const bool consensus=profile=="ground_consensus"||profile=="ground_combined"||latch_ns;
+        require(profile=="ungated"||profile=="lidar_nis"||soft||consensus,"profile");
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
         std::ifstream in(argv[1]);std::ofstream out(argv[5]),summary(argv[6]);
@@ -105,6 +109,10 @@ int main(int argc,char** argv){
             t.translation={scalar(argv[7]),scalar(argv[8]),scalar(argv[9])};
             frames->flow_mount=t;
         }
+        if(soft||consensus){
+            require(joint&&models.count("wheel")&&models.at("wheel")=="wheel_twist","explicit differential joint-camera experiment only");
+            for(const auto& id:enabled)require(id=="flow"||id=="imu"||id=="wheel","three-source mask only");
+        }
         Fusion fusion("base",std::move(backend),frames);
         std::vector<SourceConfig> configs;
         for(const auto& id:enabled){
@@ -116,7 +124,15 @@ int main(int argc,char** argv){
             }
             configs.push_back(c);
         }
+        if(soft&&enabled.count("wheel")){
+            SourceConfig c{"constraint","nonholonomic_lateral","base","odom"};c.freshness_timeout_ns=100000000;configs.push_back(c);
+        }
         require(fusion.configure_sources(configs)==Status::ok,"source config");
+        three_source::Policy policy(latch_ns);
+        std::map<std::string,Stamp> last_accepted;
+        std::optional<Stamp> prior;
+        std::uint64_t prior_seq=0,prior_updates=0,modeled_ticks=0;
+        std::map<std::string,std::uint64_t> inflated;
         std::map<std::string,std::uint64_t> seq,accepted,rejected,outliers;
         std::map<std::string,std::map<int,std::uint64_t>> statuses;
         Stamp initial=0;std::size_t ticks=0,valid=0,physical_vy=0;
@@ -126,19 +142,46 @@ int main(int argc,char** argv){
             if(e.id!="clock"){
                 if(!enabled.count(e.id))continue;
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
-                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,e.model=="camera_twist_se2"?camera_cov:noise(e)});
+                auto cov=e.model=="camera_twist_se2"?camera_cov:noise(e);
+                if(consensus){
+                    if(e.id=="wheel")policy.wheel(e.t,e.v.back());
+                    else if(e.id=="imu")policy.gyro(e.t,e.v[0]);
+                    else if(e.id=="flow")policy.camera(e.start,e.t,e.v[2]);
+                    if(policy.blame(e.t)==e.id){
+                        three_source::inflate_yaw(cov,e.v.size(),10000.);
+                        ++inflated[e.id];
+                    }
+                }
+                auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,cov});
                 ++statuses[e.id][static_cast<int>(s)];
-                if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
+                if(s==Status::ok){++accepted[e.id];last_accepted[e.id]=e.t;if(!initial)initial=e.t;}
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
                 continue;
+            }
+            const auto fresh_source=[&](const std::string& id,Stamp age){
+                const auto it=last_accepted.find(id);return it!=last_accepted.end()&&e.t>=it->second&&e.t-it->second<=age;
+            };
+            const bool wheel_fresh=fresh_source("wheel",100000000),flow_fresh=fresh_source("flow",250000000);
+            // Only a configured differential base, with fresh accepted wheel
+            // evidence; no fake sensor, no prior during total physical outage.
+            // Combined variant latches wheel yaw disagreement until three distinct
+            // supported agreeing camera intervals; camera loss does not clear it.
+            const bool permit=soft&&wheel_fresh&&!flow_fresh&&(!consensus||!policy.wheel_blocked());
+            if(prior&&!permit){require(fusion.reset_source("constraint")==Status::ok,"retire constraint");prior.reset();}
+            if(permit&&(!prior||e.t-*prior>=50000000)){
+                auto h=fusion.source("constraint");require(bool(h),"constraint handle");
+                if(fusion.submit({*h,e.t,{},++prior_seq,{0.},{.0025}})==Status::ok){prior=e.t;++prior_updates;}
             }
             if(initial)fusion.advance(e.t);
             auto est=fusion.snapshot();
             bool fresh=initial&&est.local_valid&&est.stamp==e.t;
             bool vy=est.planar_observability&&est.planar_observability->physical_axes[4];
-            ++ticks;valid+=fresh;physical_vy+=vy;
+            const bool modeled=est.planar_observability&&est.planar_observability->supported_axes[4]&&!vy;
+            require(!(fresh&&modeled)||permit,"modeled validity without active wheel fallback");
+            ++ticks;valid+=fresh;physical_vy+=vy;modeled_ticks+=fresh&&modeled;
             out<<"{\"stamp_ns\":"<<e.t<<",\"valid\":"<<fresh<<",\"vy_observed\":"<<vy
                <<",\"trajectory_gap\":"<<est.trajectory_gap;
+            if(soft||consensus)out<<",\"modeled_vy\":"<<modeled<<",\"wheel_fresh\":"<<wheel_fresh<<",\"flow_fresh\":"<<flow_fresh;
             if(fresh){
                 const auto p=est.odom_from_base.translation;const auto q=est.odom_from_base.rotation_xyzw;
                 out<<",\"xyz\":["<<p[0]<<','<<p[1]<<','<<p[2]<<"],\"quat_xyzw\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';
@@ -152,7 +195,7 @@ int main(int argc,char** argv){
         const bool lidar=enabled.count("lidar2d_0_laser")||enabled.count("lidar2d_1_laser")||enabled.count("lidar_base_scan");
         if(!lidar&&!enabled.count("flow")&&
            !(enabled.count("wheel")&&models.at("wheel")=="wheel_planar_twist"))
-            require(!physical_vy&&!valid,"false lateral observation/validity");
+            require(!physical_vy&&(soft||!valid),"false lateral observation/validity");
         if(enabled.size()==1&&enabled.count("flow")&&!joint)
             require(!valid,"flow-only lacks independent angular observation");
         rusage usage{};getrusage(RUSAGE_SELF,&usage);
@@ -161,12 +204,13 @@ int main(int argc,char** argv){
                <<"\",\"profile\":\""<<profile<<"\",\"initial_stamp_ns\":"<<initial<<",\"ticks\":"<<ticks
                <<",\"valid_ticks\":"<<valid<<",\"physical_vy_ticks\":"<<physical_vy
                <<",\"wall_ms_including_output\":"<<elapsed<<",\"peak_rss_kib\":"<<usage.ru_maxrss
+               <<",\"prior_updates\":"<<prior_updates<<",\"modeled_valid_ticks\":"<<modeled_ticks
                <<",\"covariance_status\":\"uncalibrated_pilot\",\"sources\":{";
         bool comma=false;
         for(const auto& id:enabled){
             if(comma)summary<<',';comma=true;
             summary<<'"'<<id<<"\":{\"attempted\":"<<seq[id]<<",\"accepted\":"<<accepted[id]
-                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"status_codes\":{";
+                   <<",\"rejected\":"<<rejected[id]<<",\"outliers\":"<<outliers[id]<<",\"yaw_inflated\":"<<inflated[id]<<",\"status_codes\":{";
             bool sep=false;for(const auto& p:statuses[id]){if(sep)summary<<',';sep=true;summary<<'"'<<p.first<<"\":"<<p.second;}
             summary<<"}}";
         }
