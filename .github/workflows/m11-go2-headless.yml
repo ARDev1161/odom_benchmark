@@ -1,0 +1,53 @@
+name: M11 Go2 headless capture gate
+on:
+  push:
+    branches: [test/m11-go2-headless]
+    paths: ['robots/go2/**', '.github/workflows/m11-go2-headless.yml']
+  pull_request:
+    branches: [dev]
+    paths: ['robots/go2/**', '.github/workflows/m11-go2-headless.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-go2-headless'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GO2_OVERLAY: ${{ github.workspace }}/install
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Acquire source at runtime; no upstream meshes/code are redistributable artifacts.
+      - uses: actions/checkout@v4
+        with:
+          repository: Quad-Kinematics/unitree-go2-ros2-gazebo
+          ref: 3f25da71c59a37c96ab7631855962f76d02eff9c
+          path: upstream/go2
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Install headless build and simulation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libegl-mesa0 libgl1-mesa-dri python3-colcon-common-extensions             ros-jazzy-ament-cmake ros-jazzy-ros-base ros-jazzy-ros-gz             ros-jazzy-gz-ros2-control ros-jazzy-ros2-controllers             ros-jazzy-xacro ros-jazzy-robot-state-publisher             ros-jazzy-urdf ros-jazzy-message-filters ros-jazzy-realsense2-description \
+            ros-jazzy-rosidl-default-generators ros-jazzy-rosidl-default-runtime
+      - name: Build pinned CHAMP and model only
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          git -C upstream/go2 rev-parse HEAD
+          colcon build --base-paths upstream/go2 --packages-select             champ champ_msgs champ_base unitree_go2_description unitree_go2_sim             --parallel-workers 2 --event-handlers console_direct+
+      - name: Capture a real Gazebo walk
+        run: bash robots/go2/run_headless.sh output/go2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m11-go2-capture
+          path: |
+            output/go2/*.json
+            output/go2/*.jsonl
+            output/go2/*.log
+          if-no-files-found: warn
