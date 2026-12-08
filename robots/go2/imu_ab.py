@@ -1,0 +1,139 @@
+"""Independently normalize Go2 IMU input and evaluate a pinned A/B recording."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import statistics
+
+from evaluator import errors, evaluate, interpolate, load, validate
+
+ARTIFACT = 16196652298
+IMU_SHA256 = "7def33fafeec9c0115eaf34da0aeb7d302dfbdab35f7d93308e6074f105802a8"
+TRUTH_SHA256 = "ff89315bd714a4c1265495254798146a824946a62a224b7b976fffdea4f73f97"
+
+
+def checked(path, digest):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"unexpected recording file: {path}")
+    return load(path)
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def prepare(imu_path, out):
+    # No truth path is accepted by the producer.
+    rows = checked(imu_path, IMU_SHA256)
+    if any(row["frame"] != "imu_link" or
+           len(row["accel"]) != 3 or len(row["gyro"]) != 3 or
+           not all(math.isfinite(x) for x in row["accel"] + row["gyro"]) for row in rows):
+        raise ValueError("invalid Go2 IMU")
+    dt = [b["stamp_ns"] - a["stamp_ns"] for a, b in zip(rows, rows[1:])]
+    if len(rows) < 100 or min(dt) <= 0:
+        raise ValueError("invalid IMU timeline")
+
+    # The stationary gate opens only on measured accelerometer/gyro evidence.
+    first = rows[0]["stamp_ns"]
+    still = [r for r in rows if 0.5e9 <= r["stamp_ns"] - first <= 1.0e9]
+    if len(still) < 40 or any(
+        abs(math.hypot(*r["accel"]) - 9.8) >= 0.35 or math.hypot(*r["gyro"]) >= 0.04 for r in still
+    ):
+        raise ValueError("no confirmed initial stationary window")
+    a = [statistics.mean(r["accel"][i] for r in still) for i in range(3)]
+    roll = math.atan2(a[1], a[2])
+    pitch = math.atan2(-a[0], math.hypot(a[1], a[2]))
+    cr, sr = math.cos(roll/2), math.sin(roll/2)
+    cp, sp = math.cos(pitch/2), math.sin(pitch/2)
+    quat = [sr*cp, cr*sp, -sr*sp, cr*cp]  # declared yaw zero, gravity-only roll/pitch
+    t0 = still[-1]["stamp_ns"]
+    out.mkdir(parents=True, exist_ok=True)
+    (out/"initial.txt").write_text(" ".join(map(str, [t0, *quat])) + "\n")
+    begin = rows.index(still[-1])
+    gaps = 0
+    with (out/"events.txt").open("w") as f:
+        for prev, curr in zip(rows[begin:], rows[begin+1:]):
+            lo, hi = prev["stamp_ns"], curr["stamp_ns"]
+            if hi-lo > 50_000_000:
+                f.write(f"gap {hi}\n")
+                gaps += 1
+            else:
+                measured = [(x+y)*0.5 for x,y in zip(prev["accel"]+prev["gyro"], curr["accel"]+curr["gyro"])]
+                f.write(" ".join(map(str, ["imu", lo, hi, *measured])) + "\n")
+    write(out/"normalization.json", dict(
+        artifact=ARTIFACT, imu_sha256=IMU_SHA256, initial_stamp_ns=t0,
+        imu_to_base="identity from the pinned Go2 trunk and IMU fixed joints",
+        initial_position_m=[0,0,0], initial_velocity_m_s=[0,0,0], initial_yaw_prior_rad=0,
+        tilt_from="stationary accelerometer", source="raw IMU only",
+        propagation="trapezoidal IMU intervals; no bridging above 50 ms", gaps=gaps))
+
+
+def reference(path, t0, t1):
+    truth = checked(path, TRUTH_SHA256)
+    validate(truth, True)
+    anchor = interpolate(truth, [r["stamp_ns"] for r in truth], t0, 25_000_000)
+    if anchor is None:
+        raise ValueError("no reference at the declared start")
+    # One initial translation sets the origin. No heading alignment or post-hoc fit.
+    return [dict(r, xyz=[x-o for x,o in zip(r["xyz"], anchor["xyz"])])
+            for r in truth if t0 <= r["stamp_ns"] <= t1]
+
+
+def score(truth_path, estimates_path, t0):
+    est = load(estimates_path)
+    gt = reference(truth_path, t0, est[-1]["stamp_ns"])
+    metrics = evaluate(gt, est, space="se3", max_gap_ns=25_000_000)
+    samples = [r["stamp_ns"] for r in est if r["valid"]]
+    metrics["max_valid_output_gap_ns"] = max((b-a for a,b in zip(samples,samples[1:])), default=None)
+    end = next((r for r in reversed(est) if r["valid"] and r["stamp_ns"] <= gt[-1]["stamp_ns"]), None)
+    ref = interpolate(gt, [r["stamp_ns"] for r in gt], end["stamp_ns"], 25_000_000) if end else None
+    metrics["last_matched_stamp_ns"] = end["stamp_ns"] if ref else None
+    metrics["last_matched_position_error_m"], metrics["last_matched_orientation_error_rad"] = (
+        errors(end, ref, "se3") if ref else (None,None)
+    )
+    return metrics
+
+
+def compare(truth_path, first, second, out):
+    t0 = json.loads((first/"normalization.json").read_text())["initial_stamp_ns"]
+    if (first/"normalization.json").read_bytes() != (second/"normalization.json").read_bytes():
+        raise ValueError("normalization differs across variants")
+    a, b = load(first/"imu.jsonl"), load(second/"imu.jsonl")
+    if [r["stamp_ns"] for r in a] != [r["stamp_ns"] for r in b]:
+        raise ValueError("different estimator tick grids on identical IMU")
+    common = [x["valid"] and y["valid"] for x,y in zip(a,b)]
+    if not any(common):
+        raise ValueError("no common valid support")
+    gt = reference(truth_path, t0, a[-1]["stamp_ns"])
+    same = lambda rows: [dict(r, valid=v) for r,v in zip(rows, common)]
+    result = dict(
+        artifact=ARTIFACT, ground_truth_sha256=TRUTH_SHA256,
+        baseline_core=(first/"core.sha").read_text().strip(),
+        candidate_core=(second/"core.sha").read_text().strip(),
+        matched_tick_count=sum(common),
+        full_baseline=json.loads((first/"imu.metrics.json").read_text()),
+        full_candidate=json.loads((second/"imu.metrics.json").read_text()),
+        common_baseline=evaluate(gt, same(a), space="se3", max_gap_ns=25_000_000),
+        common_candidate=evaluate(gt, same(b), space="se3", max_gap_ns=25_000_000))
+    write(out,result)
+    print(json.dumps(result,indent=2))
+
+
+p = argparse.ArgumentParser()
+sub = p.add_subparsers(dest="mode",required=True)
+for cmd, args in {
+    "prepare": ("imu","out"), "score": ("truth","estimates","meta","out"),
+    "compare": ("truth","baseline","candidate","out"),
+}.items():
+    parser=sub.add_parser(cmd)
+    for arg in args:
+        parser.add_argument(arg,type=Path)
+a=p.parse_args()
+if a.mode=="prepare":
+    prepare(a.imu,a.out)
+elif a.mode=="score":
+    write(a.out,score(a.truth,a.estimates,json.loads(a.meta.read_text())["initial_stamp_ns"]))
+else:
+    compare(a.truth,a.baseline,a.candidate,a.out)
