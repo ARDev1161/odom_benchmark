@@ -1,0 +1,142 @@
+name: M11 Go2 IMU-only SE3 A/B
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened]
+    paths: ['.github/workflows/m11-go2-imu-ab.yml', 'robots/go2/imu_ab.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inertial:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-go2-headless'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            core: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          - variant: candidate
+            core: db342075f18622782e7d81c15d06bf6eef229229
+    env:
+      PYTHONPATH: ${{ github.workspace }}/benchmark
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48123938584'
+          name: m11-go2-capture
+          path: recording
+      - name: Normalize pinned Go2 IMU without reference
+        run: python3 robots/go2/imu_ab.py prepare recording/imu.jsonl result
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: ${{ matrix.core }}
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joslo2345/kalman-cpp
+          ref: 1dc5c0db5810c6d1a42080155d0dd649b2e31f8d
+          path: upstream/linear-kalman
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gtsam-cache
+        with:
+          path: ${{ runner.temp }}/gtsam-install
+          key: gtsam-4.3.0-71a25ca3-ubuntu24-gcc-v1
+      - uses: actions/checkout@v4
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        with:
+          repository: borglab/gtsam
+          ref: 71a25ca36c084cbad1f872e812d6d97fbadfdb05
+          path: upstream/gtsam
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build
+      - name: Build pinned GTSAM
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S upstream/gtsam -B "$RUNNER_TEMP/gtsam-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gtsam-install" \
+            -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_UNSTABLE=OFF \
+            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
+            -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+            -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_SUPPORT_NESTED_DISSECTION=OFF \
+            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_BUILD_WITH_CCACHE=OFF \
+            -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
+          cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Build exact libodom inertial backend
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          cp -a replay "$RUNNER_TEMP/go2-replay"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path(os.environ['RUNNER_TEMP'])/'go2-replay/inertial_replay.cpp'
+          s=p.read_text()
+          old='reference_from_base.translation={0,0,.24};'
+          assert s.count(old)==1, 'upstream X500 origin contract changed'
+          p.write_text(s.replace(old,'reference_from_base.translation={0,0,0};'))
+          PY
+          cmake -S "$RUNNER_TEMP/go2-replay" -B build-inertial -DCMAKE_BUILD_TYPE=Release \
+            -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" \
+            -DLIBODOM_LINEAR_KF_INCLUDE_DIR="$PWD/upstream/linear-kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gtsam-install" -DLIBODOM_WITH_INERTIAL_MOTION=ON
+          cmake --build build-inertial --target inertial_replay --parallel 2
+      - name: Replay fixed IMU and no-input controls and score in SE3
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:$LD_LIBRARY_PATH"
+          git -C upstream/libodom rev-parse HEAD >result/core.sha
+          for mask in imu none imu_dropout; do
+            build-inertial/inertial_replay result/initial.txt result/events.txt "$mask" "result/$mask.jsonl" | tee "result/$mask.summary.txt"
+            python3 robots/go2/imu_ab.py score recording/truth.jsonl "result/$mask.jsonl" result/normalization.json "result/$mask.metrics.json"
+            cat "result/$mask.metrics.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go2-imu-AB-${{ matrix.variant }}
+          path: result/
+  compare:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-go2-headless'
+    needs: inertial
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONPATH: ${{ github.workspace }}/benchmark
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48123938584'
+          name: m11-go2-capture
+          path: recording
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: go2-imu-AB-*
+          path: paired
+      - name: Compare full and common coverage and SE3 errors
+        run: python3 robots/go2/imu_ab.py compare recording/truth.jsonl paired/go2-imu-AB-baseline paired/go2-imu-AB-candidate output/go2-imu-ab.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go2-imu-AB-comparison
+          path: output/
