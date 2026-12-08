@@ -1,0 +1,89 @@
+name: M11 Stage 1–3 Jackal and Ridgeback A/B
+on:
+  push:
+    branches: [test/m11-beerbot-stages-1-3]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        robot: [jackal, ridgeback]
+        seed: [0]
+        revision: [baseline, candidate]
+        include:
+          - revision: baseline
+            core: cb934219a3d5f331ffd64d273e9049413aa208ce
+          - revision: candidate
+            core: db342075f18622782e7d81c15d06bf6eef229229
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p 'test_clearpath_replay_events.py' -v
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46711209339
+          name: clearpath-mounts-${{ matrix.robot }}-seed-${{ matrix.seed }}
+          path: capture
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: 0c04fa35d876403b1480d82c8a9c16c809aa5f5c
+          path: upstream/wheel-adapter
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: ${{ matrix.core }}
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build actual RF2O and libodom
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake libeigen3-dev python3-yaml
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Produce all physical-source events without truth
+        env:
+          ROBOT: ${{ matrix.robot }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result/pairs result/events
+          export PYTHONPATH="$PWD/upstream/wheel-adapter/benchmark:$PYTHONPATH"
+          python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "result/pairs/$f-sensor-pairs.csv" > "result/pairs/$f-rf2o.log" 2>&1
+          done
+          python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output result/pairs
+          python3 benchmark/clearpath_replay_events.py --recording capture/recording --scans scans --pairs result/pairs --robot "$ROBOT" --output result/events
+          cp scans/scan-sources.json result/
+          for repo in libodom rf2o wheel-adapter kalman; do git -C "upstream/$repo" rev-parse HEAD > "result/$repo-revision.txt"; done
+      - name: Replay every mask with fixed pilot covariance and separate evaluator
+        run: python3 benchmark/run_clearpath_replay_matrix.py --recording capture/recording --events result/events --executable build-replay/clearpath_replay --output result/replay
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clearpath-multisource-${{ matrix.revision }}-${{ matrix.robot }}-seed-${{ matrix.seed }}
+          path: result/
