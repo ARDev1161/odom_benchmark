@@ -2,11 +2,15 @@ name: M11 Stage 1–3 ROS wrapper smoke
 on:
   push:
     branches: [test/m11-beerbot-stages-1-3]
+  pull_request:
+    branches: [dev]
+    paths: ['.github/workflows/m11-stages-ros.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-beerbot-stages-1-3'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     container: ros:jazzy-ros-base
