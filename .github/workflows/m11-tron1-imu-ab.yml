@@ -1,0 +1,126 @@
+name: M11 TRON1 IMU-only A/B
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'robots/tron1/ab.py'
+      - '.github/workflows/m11-tron1-imu-ab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-tron1-imu-ab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {revision: baseline, core: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35}
+          - {revision: candidate, core: db342075f18622782e7d81c15d06bf6eef229229}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify the identical completed-run capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16190518459/zip" > "$RUNNER_TEMP/tron1.zip"
+          echo "1d3a58ef39146be3ee2429241a1f9d3467bcacd6f7496f24b0ba7d8cc8d2a387  $RUNNER_TEMP/tron1.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/tron1.zip" -d capture
+          python3 -B robots/tron1/ab.py prepare capture output
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: ${{ matrix.core }}
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joslo2345/kalman-cpp
+          ref: 1dc5c0db5810c6d1a42080155d0dd649b2e31f8d
+          path: upstream/linear-kalman
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gtsam-cache
+        with:
+          path: ${{ runner.temp }}/gtsam-install
+          key: gtsam-4.3.0-71a25ca3-ubuntu24-gcc-v1
+      - uses: actions/checkout@v4
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        with:
+          repository: borglab/gtsam
+          ref: 71a25ca36c084cbad1f872e812d6d97fbadfdb05
+          path: upstream/gtsam
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build
+      - name: Build pinned GTSAM
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S upstream/gtsam -B "$RUNNER_TEMP/gtsam-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gtsam-install" \
+            -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_UNSTABLE=OFF \
+            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
+            -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+            -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_SUPPORT_NESTED_DISSECTION=OFF \
+            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_BUILD_WITH_CCACHE=OFF \
+            -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
+          cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Build exact libodom inertial backend
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          cp -a replay "$RUNNER_TEMP/tron1-replay"
+          python3 -B robots/tron1/ab.py specialize "$RUNNER_TEMP/tron1-replay/inertial_replay.cpp"
+          cmake -S "$RUNNER_TEMP/tron1-replay" -B build-inertial -DCMAKE_BUILD_TYPE=Release \
+            -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" \
+            -DLIBODOM_LINEAR_KF_INCLUDE_DIR="$PWD/upstream/linear-kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gtsam-install" -DLIBODOM_WITH_INERTIAL_MOTION=ON
+          cmake --build build-inertial --target inertial_replay --parallel 2
+      - name: Replay named body IMU samples without reference input
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          git -C upstream/libodom rev-parse HEAD > output/core-sha.txt
+          for mask in imu imu_dropout none; do
+            build-inertial/inertial_replay output/initial.txt output/events.txt "$mask" "output/$mask.jsonl" 0.90782 | tee "output/$mask.summary.txt"
+          done
+          python3 -B robots/tron1/ab.py truth capture output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tron1-imu-${{ matrix.revision }}
+          path: output/
+          if-no-files-found: warn
+  compare:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-tron1-imu-ab'
+    needs: replay
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tron1-imu-*
+          path: paired
+      - name: Compare pose on common valid samples and check fault coverage
+        run: |
+          set -euo pipefail
+          python3 -B robots/tron1/ab.py compare paired | tee report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tron1-imu-ab-report
+          path: report.json
