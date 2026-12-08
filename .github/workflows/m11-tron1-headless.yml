@@ -1,0 +1,48 @@
+name: M11 TRON1 simulation bring-up
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'robots/tron1/headless.py'
+      - 'robots/tron1/test_headless.py'
+      - '.github/workflows/m11-tron1-headless.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-tron1-headless'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-robot-description
+          ref: 8e44031d1e7aebb54e493f100c9d10a6963d9855
+          path: upstream/tron1-model
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-rl-deploy-python
+          ref: f15f78343a6ac0e908720a26b3dc4d8a5efc6843
+          path: upstream/tron1-policy
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU simulator and policy dependencies
+        run: |
+          python -m pip install 'mujoco==3.3.7' 'onnxruntime==1.23.2' 'numpy==2.3.5' 'scipy==1.17.0' 'PyYAML==6.0.3'
+      - name: Capture actual encoder and IMU observations in simulation
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY python -B robots/tron1/headless.py upstream/tron1-model upstream/tron1-policy capture
+          python -B robots/tron1/test_headless.py capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tron1-mujoco-headless
+          path: capture/
+          if-no-files-found: warn
