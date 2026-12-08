@@ -8,6 +8,8 @@ or redistribution.
 In a dedicated simulation DDS domain and Gazebo partition, observe stamped
 joint position and IMU samples, command standing/walking/turning, and verify
 measured displacement and heading from the independent simulator pose stream.
+The pinned gait converts ROS Twist +linear.x to model -Y. The verifier projects
+onto the initial model -Y axis rotated into world; it does not assume +X forward.
 The estimator never reads simulator truth, and this pilot runs no estimator.
 The raw IMU and joint position messages and reference pose are stored separately.
 Minimum thresholds are coarse bring-up checks, not odometry targets. The

@@ -33,7 +33,8 @@ def assess(phases, counts, joint_motion):
         errors.append("implausible base height")
     start, forward, turn = (phases[k] for k in ("stand", "forward", "turn"))
     dx, dy = forward[0] - start[0], forward[1] - start[1]
-    if dx * math.cos(start[3]) + dy * math.sin(start[3]) < 0.10:
+    # Pinned gait maps ROS +linear.x to model -Y; rotate that axis into world.
+    if dx * math.sin(start[3]) - dy * math.cos(start[3]) < 0.10:
         errors.append("insufficient forward displacement in initial body frame")
     if angle_error(turn[3], forward[3]) < 0.15:
         errors.append("insufficient positive yaw in turn")
