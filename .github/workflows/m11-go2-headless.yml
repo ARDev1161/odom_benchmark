@@ -33,7 +33,7 @@ jobs:
       - name: Install headless build and simulation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             libegl-mesa0 libgl1-mesa-dri python3-colcon-common-extensions             ros-jazzy-ament-cmake ros-jazzy-ros-base ros-jazzy-ros-gz             ros-jazzy-gz-ros2-control ros-jazzy-ros2-controllers             ros-jazzy-xacro ros-jazzy-robot-state-publisher             ros-jazzy-urdf ros-jazzy-message-filters ros-jazzy-realsense2-description \
+          sudo apt-get install -y --no-install-recommends             libegl-mesa0 libgl1-mesa-dri python3-colcon-common-extensions             ros-jazzy-ament-cmake ros-jazzy-ros-base ros-jazzy-ros-gz             ros-jazzy-gz-ros2-control ros-jazzy-ros2-controllers ros-jazzy-ros2controlcli             ros-jazzy-xacro ros-jazzy-robot-state-publisher             ros-jazzy-urdf ros-jazzy-message-filters ros-jazzy-realsense2-description \
             ros-jazzy-rosidl-default-generators ros-jazzy-rosidl-default-runtime
       - name: Build pinned CHAMP and model only
         run: |
