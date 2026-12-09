@@ -1,0 +1,130 @@
+name: M11 fresh Hexapod raw IMU A/B
+on:
+  push:
+    branches: [test/m11-fresh-capture-replay]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      CAPTURE_RUN: '48424002944'
+      CAPTURE_ARTIFACT: '16342219340'
+      CAPTURE_SHA: '3c236e7dac13ed38c73a51641d7bdf2de6aef173'
+      CAPTURE_DIGEST: 'sha256:92699ee40f12b1a9acbbec4bbe6d9916acdba5872e554a9c75851f0c36723481'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and extract the immutable passing capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CAPTURE_RUN" | jq -e --arg sha "$CAPTURE_SHA" '.conclusion == "success" and .head_sha == $sha'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CAPTURE_ARTIFACT/zip" > capture.zip
+          echo "${CAPTURE_DIGEST#sha256:}  capture.zip" | sha256sum -c -
+          mkdir capture
+          unzip -j capture.zip 'imu.jsonl' 'truth.jsonl' 'report.json' -d capture/
+          jq -e '.errors == [] and .samples.truth > 0 and .samples.imu > 0' capture/report.json
+          rm capture.zip
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          path: upstream/libodom-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom-candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joslo2345/kalman-cpp
+          ref: 1dc5c0db5810c6d1a42080155d0dd649b2e31f8d
+          path: upstream/linear-kalman
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gtsam-cache
+        with:
+          path: ${{ runner.temp }}/gtsam-install
+          key: gtsam-4.3.0-71a25ca3-ubuntu24-gcc-v1
+      - uses: actions/checkout@v4
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        with:
+          repository: borglab/gtsam
+          ref: 71a25ca36c084cbad1f872e812d6d97fbadfdb05
+          path: upstream/gtsam
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build python3-numpy
+      - name: Build pinned GTSAM
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S upstream/gtsam -B "$RUNNER_TEMP/gtsam-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gtsam-install" \
+            -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_UNSTABLE=OFF \
+            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
+            -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+            -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_SUPPORT_NESTED_DISSECTION=OFF \
+            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_BUILD_WITH_CCACHE=OFF \
+            -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
+          cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Generate raw-IMU events without reference data
+        run: |
+          python3 -m unittest discover -s robots/hexapod -p 'test_capture_to_replay.py' -v
+          mkdir -p results/raw
+          python3 robots/hexapod/capture_to_replay.py imu --input capture/imu.jsonl --output results/raw/imu.jsonl
+          touch results/no-fixes.txt
+          python3 benchmark/export_inertial.py --root results/raw --fix results/no-fixes.txt --output results/input
+          { sha256sum results/input/{initial,events}.txt; echo "$CAPTURE_DIGEST"; } > results/input_provenance.txt
+      - name: Build and replay both pins on the same raw events
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          for variant in baseline candidate; do
+            mkdir "results/$variant"
+            git -C "upstream/libodom-$variant" rev-parse HEAD > "results/$variant/sha.txt"
+            cmake -S replay -B "build-$variant" -DCMAKE_BUILD_TYPE=Release \
+              -DLIBODOM_SOURCE="$PWD/upstream/libodom-$variant" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" \
+              -DLIBODOM_LINEAR_KF_INCLUDE_DIR="$PWD/upstream/linear-kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+              -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gtsam-install" -DLIBODOM_WITH_INERTIAL_MOTION=ON
+            cmake --build "build-$variant" --target inertial_replay --parallel 2
+            for mask in imu none imu_dropout; do
+              p="results/$variant/$mask"
+              "build-$variant/inertial_replay" results/input/initial.txt results/input/events.txt "$mask" "$p.jsonl" | tee "$p.summary.txt"
+            done
+          done
+      - name: Score reference only after replay
+        run: |
+          set -euo pipefail
+          read -r initial_stamp _ < results/input/initial.txt
+          python3 robots/hexapod/capture_to_replay.py truth --input capture/truth.jsonl --earliest-truth "$initial_stamp" --output results/reference.jsonl
+          for variant in baseline candidate; do
+            for mask in imu none imu_dropout; do
+              p="results/$variant/$mask"
+              python3 benchmark/evaluator.py --truth results/reference.jsonl --estimates "$p.jsonl" --space se3 --output "$p.metrics.json"
+              echo "=== $variant $mask ==="
+              cat "$p.metrics.json"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hexapod-imu-ab
+          path: results/
+          if-no-files-found: warn
