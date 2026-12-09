@@ -1,0 +1,182 @@
+"""Prepare a local headless world and generated URDF, or capture one actual Gazebo walk."""
+import argparse
+import json
+import math
+from pathlib import Path
+import time
+import xml.etree.ElementTree as ET
+
+PIN = "3f25da71c59a37c96ab7631855962f76d02eff9c"
+JOINTS = {
+    f"{leg}_{joint}_joint"
+    for leg in ("lf", "rf", "lh", "rh")
+    for joint in ("hip", "upper_leg", "lower_leg")
+}
+
+
+def prepare(world_src, urdf, output):
+    output.mkdir(parents=True, exist_ok=True)
+    world = ET.parse(world_src)
+    world_node = world.getroot().find("world[@name='default']")
+    if world_node is None:
+        raise ValueError("pinned world layout changed")
+    for node in list(world_node):
+        if node.tag == "actor" or (
+            node.tag == "plugin" and node.get("name", "").endswith(("::Sensors", "::NavSat"))
+        ):
+            world_node.remove(node)
+    ET.SubElement(world_node, "plugin", {
+        "filename": "gz-sim-imu-system", "name": "gz::sim::systems::Imu",
+    })
+    world.write(output / "headless.sdf", encoding="unicode")
+
+    robot = ET.parse(urdf)
+    odom = robot.getroot().find(".//plugin[@name='gz::sim::systems::OdometryPublisher']")
+    if odom is None or odom.findtext("odom_topic") != "/odom":
+        raise ValueError("pinned reference publisher changed")
+    ET.SubElement(odom, "dimensions").text = "3"
+    odom.find("odom_topic").text = "/m11_go2_truth"
+    for parent in robot.iter():
+        for sensor in parent.findall("sensor"):
+            if sensor.get("type") != "imu":
+                parent.remove(sensor)
+            else:
+                # The global IMU system inserted above drives the sensor.
+                for plugin in sensor.findall("plugin"):
+                    sensor.remove(plugin)
+    robot.write(output / "go2.urdf", encoding="unicode")
+    # Avoid OS argv length limits with the expanded robot description. JSON
+    # strings are YAML double-quoted scalars; the rest is normal ROS params YAML.
+    text = (output / "go2.urdf").read_text()
+    (output / "champ-urdf.yaml").write_text(
+        "/**:\n  ros__parameters:\n    urdf: " + json.dumps(text) + "\n"
+    )
+
+
+def capture(output):
+    import rclpy
+    from geometry_msgs.msg import Twist
+    from nav_msgs.msg import Odometry
+    from rclpy.qos import qos_profile_sensor_data
+    from rosgraph_msgs.msg import Clock
+    from sensor_msgs.msg import Imu, JointState
+
+    def stamp(header):
+        return header.stamp.sec * 10**9 + header.stamp.nanosec
+
+    output.mkdir(parents=True, exist_ok=True)
+    streams = {name: [] for name in ("imu", "joints", "truth")}
+    clock = 0
+
+    def add_clock(msg):
+        nonlocal clock
+        clock = msg.clock.sec * 10**9 + msg.clock.nanosec
+
+    def add(name, msg, row):
+        t = stamp(msg.header)
+        if t > 0:
+            streams[name].append(dict(stamp_ns=t, frame=msg.header.frame_id, **row))
+
+    def vector(v):
+        return [v.x, v.y, v.z]
+
+    def joints(msg):
+        if len(msg.name) != len(msg.position) or not JOINTS <= set(msg.name):
+            return
+        p = dict(zip(msg.name, msg.position))
+        add("joints", msg, {"position": {k: p[k] for k in sorted(JOINTS)}})
+
+    def truth(msg):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        add("truth", msg, {"xyz": vector(p), "quat_xyzw": [q.x, q.y, q.z, q.w]})
+
+    rclpy.init()
+    node = rclpy.create_node("go2_record_probe")
+    node.create_subscription(Clock, "/clock", add_clock, qos_profile_sensor_data)
+    node.create_subscription(Imu, "/imu/data", lambda m: add(
+        "imu", m, {"accel": vector(m.linear_acceleration), "gyro": vector(m.angular_velocity)}
+    ), qos_profile_sensor_data)
+    node.create_subscription(JointState, "/joint_states", joints, qos_profile_sensor_data)
+    node.create_subscription(Odometry, "/reference/go2_truth", truth, qos_profile_sensor_data)
+    pub = node.create_publisher(Twist, "/cmd_vel/smooth", 10)
+    start = None
+    try:
+        now = time.monotonic()
+        deadline = now + 180
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.02)
+            ready = clock > 0 and all(len(v) >= 10 for v in streams.values())
+            if start is None and ready and pub.get_subscription_count() == 1:
+                start = clock
+            if start is None:
+                continue
+            t = (clock - start) / 1e9
+            msg = Twist()
+            if 2 <= t < 9:
+                msg.linear.x = 0.15
+            pub.publish(msg)
+            if t >= 10:
+                break
+        else:
+            raise RuntimeError(f"capture did not complete; stamp={clock}, start={start}, "
+                               f"counts={ {k: len(v) for k, v in streams.items()} }")
+    finally:
+        pub.publish(Twist())
+        for name, records in streams.items():
+            with (output / f"{name}.jsonl").open("w") as f:
+                for v in records:
+                    f.write(json.dumps(v) + "\n")
+        node.destroy_node()
+        rclpy.shutdown()
+
+    def window(name):
+        selected = [r for r in streams[name] if start + 1e9 <= r["stamp_ns"] <= start + 10e9]
+        stamps = [r["stamp_ns"] for r in selected]
+        if len(stamps) < 30 or stamps[-1] - stamps[0] < 7.5e9:
+            raise ValueError(f"{name}: insufficient timed coverage")
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        if min(gaps) <= 0 or max(gaps) > 0.25e9:
+            raise ValueError(f"{name}: nonmonotonic or gapped stamps")
+        return selected, max(gaps)
+
+    imu, imu_gap = window("imu")
+    joint, joint_gap = window("joints")
+    gt, gt_gap = window("truth")
+    if {i["frame"] for i in imu} != {"imu_link"}:
+        raise ValueError("unexpected IMU optical/body frame")
+    if not all(math.isfinite(x) for i in imu for x in i["accel"] + i["gyro"]):
+        raise ValueError("invalid IMU")
+    if not all(math.isfinite(x) for j in joint for x in j["position"].values()):
+        raise ValueError("invalid joints")
+    if not all(math.isfinite(x) for t in gt for x in t["xyz"] + t["quat_xyzw"]):
+        raise ValueError("invalid ground truth")
+    displacement = math.dist(gt[0]["xyz"][:2], gt[-1]["xyz"][:2])
+    if displacement < 0.25:
+        raise ValueError(f"walk did not move 0.25 m: {displacement}")
+    if min(r["xyz"][2] for r in gt) < 0.13 or min(
+        1 - 2 * (r["quat_xyzw"][0]**2 + r["quat_xyzw"][1]**2) for r in gt
+    ) < 0.6:
+        raise ValueError("simulated body fell or reference height/tilt invalid")
+    if max(
+        max(j["position"][k] for j in joint) - min(j["position"][k] for j in joint)
+        for k in JOINTS
+    ) < 0.1:
+        raise ValueError("no measured joint motion")
+    report = dict(stage="capture-only", upstream=PIN, displacement_m=displacement,
+                  samples=dict(imu=len(imu), measured_joints=len(joint), reference=len(gt)),
+                  largest_gap_ms=dict(imu=imu_gap/1e6, joints=joint_gap/1e6, reference=gt_gap/1e6),
+                  reference="Gazebo 3D OdometryPublisher; evaluation only",
+                  contacts="unavailable; no fabricated leg odometry")
+    (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--prepare", nargs=2, type=Path, metavar=("WORLD", "URDF"))
+    args = parser.parse_args()
+    if args.prepare:
+        prepare(*args.prepare, args.output)
+    else:
+        capture(args.output)
