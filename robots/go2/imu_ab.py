@@ -24,9 +24,9 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def prepare(imu_path, out):
+def prepare(imu_path, out, imu_sha=IMU_SHA256, artifact=ARTIFACT):
     # No truth path is accepted by the producer.
-    rows = checked(imu_path, IMU_SHA256)
+    rows = checked(imu_path, imu_sha)
     if any(row["frame"] != "imu_link" or
            len(row["accel"]) != 3 or len(row["gyro"]) != 3 or
            not all(math.isfinite(x) for x in row["accel"] + row["gyro"]) for row in rows):
@@ -63,15 +63,15 @@ def prepare(imu_path, out):
                 measured = [(x+y)*0.5 for x,y in zip(prev["accel"]+prev["gyro"], curr["accel"]+curr["gyro"])]
                 f.write(" ".join(map(str, ["imu", lo, hi, *measured])) + "\n")
     write(out/"normalization.json", dict(
-        artifact=ARTIFACT, imu_sha256=IMU_SHA256, initial_stamp_ns=t0,
+        artifact=artifact, imu_sha256=imu_sha, initial_stamp_ns=t0,
         imu_to_base="identity from the pinned Go2 trunk and IMU fixed joints",
         initial_position_m=[0,0,0], initial_velocity_m_s=[0,0,0], initial_yaw_prior_rad=0,
         tilt_from="stationary accelerometer", source="raw IMU only",
         propagation="trapezoidal IMU intervals; no bridging above 50 ms", gaps=gaps))
 
 
-def reference(path, t0, t1):
-    truth = checked(path, TRUTH_SHA256)
+def reference(path, t0, t1, truth_sha=TRUTH_SHA256):
+    truth = checked(path, truth_sha)
     validate(truth, True)
     anchor = interpolate(truth, [r["stamp_ns"] for r in truth], t0, 25_000_000)
     if anchor is None:
@@ -81,9 +81,9 @@ def reference(path, t0, t1):
             for r in truth if t0 <= r["stamp_ns"] <= t1]
 
 
-def score(truth_path, estimates_path, t0):
+def score(truth_path, estimates_path, t0, truth_sha=TRUTH_SHA256):
     est = load(estimates_path)
-    gt = reference(truth_path, t0, est[-1]["stamp_ns"])
+    gt = reference(truth_path, t0, est[-1]["stamp_ns"], truth_sha)
     metrics = evaluate(gt, est, space="se3", max_gap_ns=25_000_000)
     samples = [r["stamp_ns"] for r in est if r["valid"]]
     metrics["max_valid_output_gap_ns"] = max((b-a for a,b in zip(samples,samples[1:])), default=None)
@@ -96,8 +96,9 @@ def score(truth_path, estimates_path, t0):
     return metrics
 
 
-def compare(truth_path, first, second, out):
-    t0 = json.loads((first/"normalization.json").read_text())["initial_stamp_ns"]
+def compare(truth_path, first, second, out, truth_sha=TRUTH_SHA256):
+    normalized = json.loads((first/"normalization.json").read_text())
+    t0 = normalized["initial_stamp_ns"]
     if (first/"normalization.json").read_bytes() != (second/"normalization.json").read_bytes():
         raise ValueError("normalization differs across variants")
     a, b = load(first/"imu.jsonl"), load(second/"imu.jsonl")
@@ -106,10 +107,10 @@ def compare(truth_path, first, second, out):
     common = [x["valid"] and y["valid"] for x,y in zip(a,b)]
     if not any(common):
         raise ValueError("no common valid support")
-    gt = reference(truth_path, t0, a[-1]["stamp_ns"])
+    gt = reference(truth_path, t0, a[-1]["stamp_ns"], truth_sha)
     same = lambda rows: [dict(r, valid=v) for r,v in zip(rows, common)]
     result = dict(
-        artifact=ARTIFACT, ground_truth_sha256=TRUTH_SHA256,
+        artifact=normalized["artifact"], ground_truth_sha256=truth_sha,
         baseline_core=(first/"core.sha").read_text().strip(),
         candidate_core=(second/"core.sha").read_text().strip(),
         matched_tick_count=sum(common),
@@ -130,10 +131,15 @@ for cmd, args in {
     parser=sub.add_parser(cmd)
     for arg in args:
         parser.add_argument(arg,type=Path)
+    if cmd == "prepare":
+        parser.add_argument("--imu-sha256", default=IMU_SHA256)
+        parser.add_argument("--artifact", type=int, default=ARTIFACT)
+    else:
+        parser.add_argument("--truth-sha256", default=TRUTH_SHA256)
 a=p.parse_args()
 if a.mode=="prepare":
-    prepare(a.imu,a.out)
+    prepare(a.imu,a.out,a.imu_sha256,a.artifact)
 elif a.mode=="score":
-    write(a.out,score(a.truth,a.estimates,json.loads(a.meta.read_text())["initial_stamp_ns"]))
+    write(a.out,score(a.truth,a.estimates,json.loads(a.meta.read_text())["initial_stamp_ns"],a.truth_sha256))
 else:
-    compare(a.truth,a.baseline,a.candidate,a.out)
+    compare(a.truth,a.baseline,a.candidate,a.out,a.truth_sha256)
