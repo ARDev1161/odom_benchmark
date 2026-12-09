@@ -1,7 +1,7 @@
 name: M11 Hexapod Gazebo capture pilot
 on:
   push:
-    branches: [test/m11-hexapod-headless]
+    branches: [test/m11-seven-robot-refresh]
   pull_request:
     branches: [dev]
     paths: ['robots/hexapod/**', '.github/workflows/m11-hexapod-headless.yml']
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   headless:
-    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-hexapod-headless'
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-seven-robot-refresh'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
