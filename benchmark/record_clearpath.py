@@ -18,6 +18,7 @@ from sensor_msgs.msg import JointState,Imu,LaserScan,NavSatFix
 from geometry_msgs.msg import TwistStamped
 from tf2_msgs.msg import TFMessage
 import rosbag2_py
+from capture_reference import reference_report, InitialSupport
 NS=10**9
 TYPES={"sensor_msgs/msg/JointState":JointState,"sensor_msgs/msg/Imu":Imu,
        "sensor_msgs/msg/LaserScan":LaserScan,"sensor_msgs/msg/NavSatFix":NavSatFix}
@@ -49,9 +50,12 @@ def main():
     pub=node.create_publisher(TwistStamped,"/"+namespace+"/cmd_vel",10)
     state={"clock":0,"start":None};truth=[];truth_names=set();counts={};frames={};joints={};subs=[]
     writer=None;selected=None;end=False
+    # Opt-in for new homogeneous captures, preserving historical smoke behavior.
+    preroll=os.environ.get("M11_CAPTURE_REFERENCE_PREROLL","0")=="1"
+    capture_floor_ns=0;sensor_bounds={};stale_preroll={};startup=InitialSupport()
     def clock(m):
         state["clock"]=ns(m.clock)
-        if writer is not None and state["clock"]>0:
+        if writer is not None and state["clock"]>capture_floor_ns:
             writer.write("/clock",serialize_message(m),state["clock"])
     def on_truth(m):
         for t in m.transforms:
@@ -64,7 +68,17 @@ def main():
             truth.append({"stamp_ns":stamp,"xyz":[x.x,x.y,x.z],"quat_xyzw":[q.x,q.y,q.z,q.w]})
     def sensor(name,m):
         t=ns(m.header.stamp)
-        if t<=0:return
+        if t<=capture_floor_ns:
+            if preroll:stale_preroll[name]=stale_preroll.get(name,0)+1
+            return
+        if preroll:
+            for stamp,payload in startup.offer(name,t,m):
+                write_sensor(name,stamp,payload)
+        else:
+            write_sensor(name,t,m)
+    def write_sensor(name,t,m):
+        bounds=sensor_bounds.setdefault(name,[t,t])
+        bounds[0]=min(bounds[0],t);bounds[1]=max(bounds[1],t)
         counts[name]+=1;frames.setdefault(name,set()).add(m.header.frame_id)
         writer.write(name,serialize_message(m),t)
         if isinstance(m,JointState):
@@ -78,14 +92,23 @@ def main():
         while time.monotonic()-started<(1800 if a.route_mode else 180):
             rclpy.spin_once(node,timeout_sec=.025)
             if selected is None:
+                # Only time availability is used to arm recording; never pose
+                # values, truth interpolation or reference-derived observations.
+                if preroll and (not truth or state["clock"]<=0):continue
                 selected=select(node.get_topic_names_and_types(),namespace,a.robot)
                 if selected is None:continue
+                if preroll:capture_floor_ns=max(state["clock"],truth[-1]["stamp_ns"])
                 writer=rosbag2_py.SequentialWriter()
                 writer.open(rosbag2_py.StorageOptions(uri=str(a.output/"sensors"),storage_id="mcap",storage_preset_profile="zstd_fast" if a.route_mode else ""),rosbag2_py.ConverterOptions("cdr","cdr"))
                 writer.create_topic(rosbag2_py.TopicMetadata(id=1,name="/clock",type="rosgraph_msgs/msg/Clock",serialization_format="cdr"))
                 for i,(name,kind) in enumerate(sorted(selected.items()),2):
                     counts[name]=0;writer.create_topic(rosbag2_py.TopicMetadata(id=i,name=name,type=kind,serialization_format="cdr"))
                     subs.append(node.create_subscription(TYPES[kind],name,lambda m,n=name:sensor(n,m),qos_profile_sensor_data))
+            if preroll and writer is not None and startup.admitted!=set(selected):
+                # Only startup admission is delayed. Preserve every subsequent
+                # sample and report any reference gaps; no pose values used.
+                for name,t,m in startup.flush([v["stamp_ns"] for v in truth]):
+                    write_sensor(name,t,m)
             if not state["clock"] or not truth or not counts or min(counts.values())<2 or pub.get_subscription_count()==0:continue
             if state["start"] is None:
                 state["start"]=state["clock"]
@@ -122,9 +145,20 @@ def main():
         report["travel_m"]=traveled
         if a.route_mode:
             report["pass"]=end and len(motion)>20 and traveled>35 and wheels>=4 and bool(counts) and min(counts.values())>=5
+        if preroll:
+            support=reference_report(truth,capture_floor_ns,sensor_bounds)
+            report["reference_preroll"]=support
+            report["preroll_dropped_stale"]=stale_preroll
+            report["preroll_dropped_unbracketed"]=startup.dropped
+            report["preroll_admitted_streams"]=sorted(startup.admitted)
+            report["pass"]=report["pass"] and set(sensor_bounds)==set(selected or {}) and support["initial_truth_covered"]
         report["file_sha256"]={}
         for f in sorted(a.output.rglob("*")):
-            if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml"):
+            # New captures bind generated geometry, route outcome and controller
+            # mounts to the same immutable recording inventory.
+            bound=preroll and (f.name in ("controller.yaml","controller-mounts.json","route-result.json") or
+                (f.is_relative_to(a.output/"setup") and f.suffix in (".yaml",".urdf",".xacro",".xml")))
+            if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml" or bound):
                 with f.open("rb") as stream:report["file_sha256"][str(f.relative_to(a.output))]=hashlib.file_digest(stream,"sha256").hexdigest()
         (a.output/"recording.json").write_text(json.dumps(report,indent=2)+"\n");print(json.dumps(report),flush=True)
     if not report["pass"]:raise RuntimeError("actual Clearpath motion/sensor/truth bring-up incomplete")

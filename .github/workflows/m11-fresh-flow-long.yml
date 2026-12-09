@@ -1,0 +1,53 @@
+name: M11 Waffle Pi fresh floor-camera
+on:
+  push:
+    branches: [test/m11-fresh-long-followup]
+permissions:
+  contents: read
+jobs:
+  flow-long:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        route: [calibration_arena/cross_loop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - name: Configure pinned ROS Jazzy apt source
+        run: bash benchmark/setup_jazzy_pinned.sh
+      - name: Install Gazebo and OpenCV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
+      - name: Flow sign, scale, rotation and texture rejection
+        run: |
+          python3 -c 'import cv2, numpy'
+          python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+          python3 -m unittest discover -s benchmark -p test_capture_profile.py -v
+      - name: Capture actual downward camera and complete Nav2 route
+        env:
+          ROUTE: ${{ matrix.route }}
+          SEED: '3'
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_flow.sh upstream/turtlebot3 flow-output "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
+          cat flow-output/route-result.json
+          python3 benchmark/capture_provenance.py --root flow-output --robot turtlebot3 --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED" --profile downward_camera
+          dpkg-query -W 'ros-jazzy-*' > flow-output/ros-package-versions.tsv
+          sha256sum flow-output/floor_texture.png flow-output/world.sdf > flow-output/texture-world.sha256
+          python3 benchmark/export_flow.py --bag flow-output/sensors --output flow-output/raw.csv
+          python3 benchmark/evaluate_flow.py --truth flow-output/truth.jsonl --flow flow-output/raw.flow.jsonl --output flow-output/producer.metrics.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-optical-flow-long-${{ strategy.job-index }}
+          path: flow-output/
+          compression-level: 0
