@@ -1,0 +1,122 @@
+name: M11 Waffle recovered-flow covariance trial
+on:
+  push:
+    branches: [test/m11-waffle-recovered-flow-weighting]
+permissions:
+  contents: read
+jobs:
+  flow-long:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - route: calibration_arena/cross_loop
+            seed: '23'
+          - route: office/lower_loop
+            seed: '31'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Configure pinned ROS Jazzy apt source
+        run: bash benchmark/setup_jazzy_pinned.sh
+      - name: Install Gazebo and OpenCV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
+      - name: Flow sign, scale, rotation and texture rejection
+        run: |
+          python3 -c 'import cv2, numpy'
+          python3 -m unittest discover -s benchmark -p test_optical_flow.py -v
+          python3 -m unittest discover -s benchmark -p test_capture_profile.py -v
+          python3 -m unittest discover -s benchmark -p 'test_*flow*.py' -v
+      - name: Capture actual downward camera and complete Nav2 route
+        env:
+          ROUTE: ${{ matrix.route }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_flow.sh upstream/turtlebot3 flow-output "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
+          cat flow-output/route-result.json
+          python3 benchmark/capture_provenance.py --root flow-output --robot turtlebot3 --world "${ROUTE%/*}" --route "${ROUTE#*/}" --seed "$SEED" --profile downward_camera
+          dpkg-query -W 'ros-jazzy-*' > flow-output/ros-package-versions.tsv
+          sha256sum flow-output/floor_texture.png flow-output/world.sdf > flow-output/texture-world.sha256
+      - name: Produce both flows and replay one fixed core and all-source mask
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result/{baseline,candidate}
+          cp flow-output/{recording.json,route-result.json,texture-world.sha256,ros-package-versions.tsv} result/
+          git -C upstream/libodom rev-parse HEAD > result/libodom-revision.txt
+          python3 benchmark/export_flow.py --bag flow-output/sensors --output result/baseline/raw.csv
+          python3 benchmark/export_flow.py --bag flow-output/sensors --output result/candidate/raw.csv --corner-retry
+          cmp result/{baseline,candidate}/raw_without_flow.csv
+          grep -v ',flow,' result/baseline/raw.csv > result/baseline/nonflow.csv
+          grep -v ',flow,' result/candidate/raw.csv > result/candidate/nonflow.csv
+          cmp result/{baseline,candidate}/nonflow.csv
+          python3 benchmark/mark_recovered_flow.py --baseline result/baseline/raw.csv --candidate result/candidate/raw.csv --diagnostic result/candidate/raw.flow.jsonl --output result/marked.csv
+          cmake -S replay -B build-flow -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-flow --target flow_replay -j2
+          for model in baseline candidate; do
+            for backend in mherb.ekf mherb.ukf; do
+              build-flow/flow_replay "result/$model/raw.csv" all "$backend" "result/$model/$backend.jsonl" | tee "result/$model/$backend.summary.json"
+            done
+          done
+          for scale in 1 4 16; do
+            mkdir -p "result/weight$scale"
+            for backend in mherb.ekf mherb.ukf; do
+              build-flow/flow_replay result/marked.csv all "$backend" "result/weight$scale/$backend.jsonl" "$scale" | tee "result/weight$scale/$backend.summary.json"
+            done
+          done
+          for backend in mherb.ekf mherb.ukf; do
+            cmp "result/candidate/$backend.jsonl" "result/weight1/$backend.jsonl"
+          done
+      - name: Score both on common valid timestamps and report validity coverage
+        run: |
+          set -eo pipefail
+          for backend in mherb.ekf mherb.ukf; do
+            python3 benchmark/compare_flow_fused_retry.py --baseline "result/baseline/$backend.jsonl" --candidate "result/candidate/$backend.jsonl" --clock-csv result/baseline/raw.csv --truth flow-output/truth.jsonl --output "result/$backend.comparison.json"
+          done
+          for scale in 4 16; do
+            for backend in mherb.ekf mherb.ukf; do
+              echo "M11_RECOVERED_WEIGHT scale=$scale backend=$backend"
+              python3 benchmark/compare_flow_fused_retry.py --baseline "result/baseline/$backend.jsonl" --candidate "result/weight$scale/$backend.jsonl" --clock-csv result/baseline/raw.csv --truth flow-output/truth.jsonl --output "result/weight$scale/$backend.comparison.json"
+            done
+          done
+          python3 benchmark/compare_flow_corner_retry.py --baseline result/baseline/raw.flow.jsonl --candidate result/candidate/raw.flow.jsonl --truth flow-output/truth.jsonl --output result/producer-comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: waffle-recovered-flow-covariance-${{ strategy.job-index }}
+          path: |
+            result/**/*.json
+            result/**/raw.csv
+            result/marked.csv
+            flow-output/truth.jsonl
+            result/**/*.jsonl
+            result/**/*.txt
+            result/**/*.sha256
+            result/**/*.tsv
+            flow-output/route-result.json
+            flow-output/recording.json
+            flow-output/capture-provenance.json
+          if-no-files-found: warn
