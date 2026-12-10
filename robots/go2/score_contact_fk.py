@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -34,14 +35,33 @@ def errors(pred, ref):
                 p95_xy_m_s=float(np.quantile(np.linalg.norm(d[:, :2], axis=1), .95)))
 
 
-def score(estimates, truth, start):
+STRAIGHT = (("prewalk", 1, 2), ("walk", 2, 9), ("postwalk", 9, 10))
+FIGURE_S = (("prewalk", 1, 2), ("entry", 2, 3.5), ("left", 3.5, 6),
+            ("right", 6, 8.5), ("exit", 8.5, 9), ("postwalk", 9, 10))
+
+
+def turn_evidence(truth, begin_ns, end_ns):
+    poses = [r for r in truth if begin_ns <= r["stamp_ns"] < end_ns]
+    yaw = []
+    for r in poses:
+        x, y, z, w = r["quat_xyzw"]
+        yaw.append(math.atan2(2*(w*z + x*y), 1-2*(y*y + z*z)))
+    return dict(
+        poses=len(poses),
+        yaw_delta_rad=sum(math.remainder(b-a, 2*math.pi) for a, b in zip(yaw, yaw[1:]))
+        if len(yaw) > 1 else None,
+        distance_xy_m=sum(math.dist(a["xyz"][:2], b["xyz"][:2]) for a, b in zip(poses, poses[1:])),
+    )
+
+
+def score(estimates, truth, start, windows=STRAIGHT):
     by_stamp = {r["stamp_ns"]: r for r in estimates}
     if len(by_stamp) != len(estimates):
         raise ValueError("duplicate predictions")
     if {r.get("frame", "odom") for r in truth} != {"odom"}:
         raise ValueError("unexpected reference frame")
     result = {}
-    for phase, begin, end in (("prewalk", 1, 2), ("walk", 2, 9), ("postwalk", 9, 10)):
+    for phase, begin, end in windows:
         pairs = []
         for p, c, n in zip(truth, truth[1:], truth[2:]):
             t = c["stamp_ns"]
@@ -75,9 +95,31 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ("predictions", "truth", "capture_summary", "output"):
         cli.add_argument(name, type=Path)
+    cli.add_argument("--figure-s", type=Path, metavar="SURFACE_JSON")
     a = cli.parse_args()
     estimates, truth = read(a.predictions), read(a.truth)
-    start = json.loads(a.capture_summary.read_text())["capture_start_stamp_ns"]
+    capture = json.loads(a.capture_summary.read_text())
+    start = capture["capture_start_stamp_ns"]
+    if a.figure_s:
+        surface = json.loads(a.figure_s.read_text())
+        phases = score(estimates, truth, start, FIGURE_S)
+        for phase, begin, end in FIGURE_S:
+            phases.setdefault(phase, {}).update(
+                turn_evidence(truth, start + int(begin*1e9), start + int(end*1e9)))
+        left = phases["left"]["yaw_delta_rad"]
+        right = phases["right"]["yaw_delta_rad"]
+        observed_s = left is not None and left >= .12 and right is not None and right <= -.12
+        paired = all(phases[p].get("common_ticks", 0) >= 20 for p in ("left", "right"))
+        report = dict(surface=surface, reference=capture["figure_s"], phases=phases,
+                      reference_observed_both_turns=observed_s, both_turns_have_common_ticks=paired,
+                      slip_verified=False)
+        payload = json.dumps(report, allow_nan=False)
+        a.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        print("GO2_TURN_FK", payload, flush=True)
+        if surface["surface"] == "nominal" and not (
+                capture["figure_s"]["passes_upright_check"] and observed_s and paired):
+            raise ValueError("nominal reference did not establish upright, paired left/right turns")
+        return
     phases = score(estimates, truth, start)
     walk = phases.get("walk", {})
     if walk.get("common_ticks", 0) < 20:
