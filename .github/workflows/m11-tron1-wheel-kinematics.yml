@@ -1,0 +1,54 @@
+name: M11 TRON1 causal wheel kinematics comparison
+on:
+  push:
+    branches: [test/m11-tron1-wheel-kinematics]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-robot-description
+          ref: 8e44031d1e7aebb54e493f100c9d10a6963d9855
+          path: upstream/tron1-model
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-rl-deploy-python
+          ref: f15f78343a6ac0e908720a26b3dc4d8a5efc6843
+          path: upstream/tron1-policy
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test fail-closed pairing and wheel geometry
+        run: PYTHONPATH=robots/tron1 python -B -m unittest discover -s robots/tron1 -p test_wheel_support.py
+      - name: Test point velocity and rotation conventions
+        run: PYTHONPATH=robots/tron1 python -B -m unittest discover -s robots/tron1 -p test_wheel_kinematics.py
+      - name: Install CPU simulator and policy dependencies
+        run: |
+          python -m pip install 'mujoco==3.3.7' 'onnxruntime==1.23.2' 'numpy==2.3.5' 'scipy==1.17.0' 'PyYAML==6.0.3'
+      - name: Capture actual encoder and IMU observations in simulation
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY python -B robots/tron1/headless.py upstream/tron1-model upstream/tron1-policy capture --wheel-support-eval
+          python -B robots/tron1/test_headless.py capture
+          python -B robots/tron1/wheel_support.py capture
+      - name: Run causal producer without any evaluator or truth files
+        run: |
+          mkdir causal
+          cp capture/{sensors.jsonl,summary.json} causal/
+          python -B robots/tron1/wheel_kinematics.py upstream/tron1-model causal
+          mv causal/wheel_kinematics.jsonl capture/
+          python -B robots/tron1/score_wheel_kinematics.py capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tron1-mujoco-wheel-kinematics
+          path: capture/
+          if-no-files-found: warn
