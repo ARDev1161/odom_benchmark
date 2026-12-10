@@ -1,0 +1,53 @@
+name: M11 Hexapod contact FK replay
+on:
+  push:
+    branches: [test/m11-hexapod-contact-fk]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ariegweomamerie/hexapod_ros2
+          ref: b146f84d58123caabfcea8fe2a5e2a353acc33de
+          path: hexapod-upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify tests and expand pinned model
+        run: |
+          python -m pip install numpy==2.3.5 xacro==2.1.1 PyYAML==6.0.4
+          python -m unittest discover -s robots/hexapod -p 'test_*.py' -v
+          p="$(realpath hexapod-upstream/src/Hexapod_Robot_description)"
+          # Resolve package path only; do not modify the physical geometry or joints.
+          sed -i 's|$(find Hexapod_Robot_description)|'"$p"'|g' "$p/urdf/Hexapod_Robot.xacro" "$p/urdf/Hexapod_Robot.gazebo"
+          xacro "$p/urdf/Hexapod_Robot.xacro" > model.urdf
+      - name: Download and verify the exact archived simulation replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16412892838/zip" > capture.zip
+          echo 'f139034664abd3f82d825e5eb64ab44226d536a43da719b3c777ac1da1e77444  capture.zip' | sha256sum -c
+      - name: Generate predictions without truth, then score
+        run: |
+          mkdir -p results sensors scoring
+          unzip -q capture.zip joints.jsonl imu.jsonl contacts.jsonl -d sensors
+          unzip -q capture.zip truth.jsonl report.json -d scoring
+          python robots/hexapod/contact_fk.py model.urdf sensors/{joints,imu,contacts}.jsonl results/predictions.jsonl
+          python robots/hexapod/score_contact_fk.py results/predictions.jsonl scoring/{truth.jsonl,report.json} results/score.json
+          python robots/hexapod/contact_fk.py model.urdf sensors/{joints,imu,contacts}.jsonl predictions-repeat.jsonl
+          cmp results/predictions.jsonl predictions-repeat.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexapod-contact-fk-replay
+          path: results/
+          if-no-files-found: error
