@@ -1,13 +1,18 @@
 name: M11 fresh Go2 IMU-only A/B
 on:
   push:
-    branches: [test/m11-fresh-go2-pinned-capture]
+    branches: [test/m11-go2-stationary-readiness]
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened]
+    paths: ['.github/workflows/m11-fresh-ab-go2.yml', 'robots/go2/imu_ab.py']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 jobs:
   inertial:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-go2-stationary-readiness'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -36,9 +41,10 @@ jobs:
           test -f recording/truth.jsonl
           printf 'GO2_IMU_SHA=%s\n' "$(sha256sum recording/imu.jsonl | cut -d' ' -f1)" >> "$GITHUB_ENV"
           printf 'GO2_TRUTH_SHA=%s\n' "$(sha256sum recording/truth.jsonl | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          printf 'GO2_JOINTS_SHA=%s\n' "$(sha256sum recording/joints.jsonl | cut -d' ' -f1)" >> "$GITHUB_ENV"
           rm capture.zip
       - name: Normalize pinned Go2 IMU without reference
-        run: python3 robots/go2/imu_ab.py prepare recording/imu.jsonl result --artifact 16345106136 --imu-sha256 "$GO2_IMU_SHA"
+        run: python3 robots/go2/imu_ab.py prepare recording/imu.jsonl result --artifact 16345106136 --imu-sha256 "$GO2_IMU_SHA" --joints recording/joints.jsonl --joints-sha256 "$GO2_JOINTS_SHA"
       - uses: actions/checkout@v4
         with:
           repository: ARDev1161/libodom
@@ -119,6 +125,7 @@ jobs:
           name: go2-imu-AB-${{ matrix.variant }}
           path: result/
   compare:
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/m11-go2-stationary-readiness'
     needs: inertial
     runs-on: ubuntu-24.04
     env:

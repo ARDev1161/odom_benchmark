@@ -24,7 +24,59 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def prepare(imu_path, out, imu_sha=IMU_SHA256, artifact=ARTIFACT):
+def stationary_blocks(rows, joints):
+    # Capture commands zero Twist for at least the first two simulation
+    # seconds. Use only a fixed pre-motion half-second, not an error-tuned
+    # window, and only infer initial tilt; the replay keeps raw IMU samples.
+    t0 = rows[0]["stamp_ns"] + 500_000_000
+    t1 = t0 + 500_000_000
+    selected = [r for r in rows if t0 <= r["stamp_ns"] < t1]
+    observed = [r for r in joints if t0 <= r["stamp_ns"] < t1]
+
+    def cover(samples, min_count, max_gap):
+        stamps = [r["stamp_ns"] for r in samples]
+        return (len(stamps) >= min_count and stamps[0] - t0 <= max_gap
+                and t1 - stamps[-1] <= max_gap
+                and all(0 < b-a <= max_gap for a,b in zip(stamps, stamps[1:])))
+
+    names = {f"{leg}_{joint}_joint" for leg in ("lf", "rf", "lh", "rh")
+             for joint in ("hip", "upper_leg", "lower_leg")}
+    if not cover(selected, 40, 20_000_000) or not cover(observed, 90, 15_000_000):
+        raise ValueError("incomplete initial stationary evidence")
+    if any(set(r["position"]) != names or
+           not all(math.isfinite(x) for x in r["position"].values()) for r in observed):
+        raise ValueError("missing or invalid stationary joint evidence")
+    max_joint_span = max(max(r["position"][k] for r in observed) -
+                         min(r["position"][k] for r in observed) for k in names)
+    max_gyro = max(math.hypot(*r["gyro"]) for r in selected)
+    if max_joint_span >= 0.01 or max_gyro >= 0.04:
+        raise ValueError("initial joint or gyro evidence indicates motion")
+
+    vectors = []
+    for i in range(5):
+        lo = t0 + i * 100_000_000
+        block = [r for r in selected if lo <= r["stamp_ns"] < lo + 100_000_000]
+        if len(block) < 8:
+            raise ValueError("incomplete stationary gravity block")
+        vectors.append([statistics.mean(r["accel"][k] for r in block) for k in range(3)])
+    norms = [math.hypot(*v) for v in vectors]
+    if any(abs(x - 9.8) >= 0.35 for x in norms):
+        raise ValueError("initial block-mean gravity outside stationary bounds")
+    # Reject a change in mean horizontal acceleration that a norm alone
+    # would miss; this is an evidence check, not a motion correction.
+    mean = [statistics.mean(v[k] for v in vectors) for k in range(3)]
+    deviation = max(math.dist(v, mean) for v in vectors)
+    if deviation >= 0.35:
+        raise ValueError("initial gravity vector changes across blocks")
+    return selected, dict(gate="joint+gyro+five-100ms-gravity-blocks",
+                          start_ns=t0, end_exclusive_ns=t1,
+                          imu_samples=len(selected), joint_samples=len(observed),
+                          max_joint_span_rad=max_joint_span, max_gyro_rad_s=max_gyro,
+                          gravity_block_norm_m_s2=norms,
+                          max_block_deviation_m_s2=deviation)
+
+
+def prepare(imu_path, out, imu_sha=IMU_SHA256, artifact=ARTIFACT, joints_path=None, joints_sha=None):
     # No truth path is accepted by the producer.
     rows = checked(imu_path, imu_sha)
     if any(row["frame"] != "imu_link" or
@@ -35,13 +87,20 @@ def prepare(imu_path, out, imu_sha=IMU_SHA256, artifact=ARTIFACT):
     if len(rows) < 100 or min(dt) <= 0:
         raise ValueError("invalid IMU timeline")
 
-    # The stationary gate opens only on measured accelerometer/gyro evidence.
-    first = rows[0]["stamp_ns"]
-    still = [r for r in rows if 0.5e9 <= r["stamp_ns"] - first <= 1.0e9]
-    if len(still) < 40 or any(
-        abs(math.hypot(*r["accel"]) - 9.8) >= 0.35 or math.hypot(*r["gyro"]) >= 0.04 for r in still
-    ):
-        raise ValueError("no confirmed initial stationary window")
+    if joints_path is not None and not joints_sha:
+        raise ValueError("measured joints require a pinned SHA-256")
+    if joints_path is not None:
+        still, initial_evidence = stationary_blocks(rows, checked(joints_path, joints_sha))
+        initial_evidence["joints_sha256"] = joints_sha
+    else:
+        # Historical single-sensor fixtures retain the strict pointwise gate.
+        first = rows[0]["stamp_ns"]
+        still = [r for r in rows if 0.5e9 <= r["stamp_ns"] - first <= 1.0e9]
+        if len(still) < 40 or any(
+            abs(math.hypot(*r["accel"]) - 9.8) >= 0.35 or math.hypot(*r["gyro"]) >= 0.04 for r in still
+        ):
+            raise ValueError("no confirmed initial stationary window")
+        initial_evidence = dict(gate="imu-pointwise", imu_samples=len(still))
     a = [statistics.mean(r["accel"][i] for r in still) for i in range(3)]
     roll = math.atan2(a[1], a[2])
     pitch = math.atan2(-a[0], math.hypot(a[1], a[2]))
@@ -67,6 +126,7 @@ def prepare(imu_path, out, imu_sha=IMU_SHA256, artifact=ARTIFACT):
         imu_to_base="identity from the pinned Go2 trunk and IMU fixed joints",
         initial_position_m=[0,0,0], initial_velocity_m_s=[0,0,0], initial_yaw_prior_rad=0,
         tilt_from="stationary accelerometer", source="raw IMU only",
+        initial_evidence=initial_evidence,
         propagation="trapezoidal IMU intervals; no bridging above 50 ms", gaps=gaps))
 
 
@@ -134,11 +194,13 @@ for cmd, args in {
     if cmd == "prepare":
         parser.add_argument("--imu-sha256", default=IMU_SHA256)
         parser.add_argument("--artifact", type=int, default=ARTIFACT)
+        parser.add_argument("--joints", type=Path)
+        parser.add_argument("--joints-sha256")
     else:
         parser.add_argument("--truth-sha256", default=TRUTH_SHA256)
 a=p.parse_args()
 if a.mode=="prepare":
-    prepare(a.imu,a.out,a.imu_sha256,a.artifact)
+    prepare(a.imu,a.out,a.imu_sha256,a.artifact,a.joints,a.joints_sha256)
 elif a.mode=="score":
     write(a.out,score(a.truth,a.estimates,json.loads(a.meta.read_text())["initial_stamp_ns"],a.truth_sha256))
 else:
