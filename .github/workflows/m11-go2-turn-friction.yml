@@ -23,10 +23,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify contact geometry and causal pairing
-        run: |
-          python3 -m unittest discover -s robots/go2 -v
-          bash -n robots/go2/run_headless.sh
       # Acquire source at runtime; no upstream meshes/code are redistributable artifacts.
       - uses: actions/checkout@v4
         with:
@@ -42,6 +38,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends             libegl-mesa0 libgl1-mesa-dri python3-colcon-common-extensions             ros-jazzy-ament-cmake ros-jazzy-ros-base ros-jazzy-ros-gz             ros-jazzy-gz-ros2-control ros-jazzy-ros2-controllers ros-jazzy-ros2controlcli             ros-jazzy-xacro ros-jazzy-robot-state-publisher             ros-jazzy-urdf ros-jazzy-message-filters ros-jazzy-realsense2-description \
             ros-jazzy-rosidl-default-generators ros-jazzy-rosidl-default-runtime python3-numpy
+      - name: Verify contact geometry and causal pairing
+        run: |
+          python3 -m unittest discover -s robots/go2 -v
+          bash -n robots/go2/run_headless.sh
       - name: Build pinned CHAMP and model only
         run: |
           source /opt/ros/jazzy/setup.bash
