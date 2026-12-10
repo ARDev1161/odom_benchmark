@@ -3,6 +3,10 @@
 // LiDAR intervals were mapped to average twist; endpoint use is approximate.
 #include "odom/backends/mherb.hpp"
 #include "odom/fusion.hpp"
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+#include "odom/yaw_fallback.hpp"
+#include <algorithm>
+#endif
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -60,11 +64,61 @@ std::vector<double> noise(const Event& e){
     if(e.model=="wheel_planar_twist")return {.0025,0.,0.,0.,.0025,0.,0.,0.,.01};
     return {.01,0.,0.,0.,.01,0.,0.,0.,.01};
 }
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+// Offline Jackal fixture only. Gate evidence is accepted, time-sorted sensor
+// data. The obs model itself remains LiDAR; only its freshness stamp feeds
+// the gate's physical-coverage interface.
+struct JackalFallback {
+    static constexpr char prior[]="internal_axle_lateral";
+    static constexpr char lidar[]="lidar2d_0_laser";
+    static constexpr Stamp lidar_age=300000000, wheel_gyro_age=150000000;
+    static YawFallbackOptions options(){
+        YawFallbackOptions o;
+        o.flow_age_ns=lidar_age;
+        o.physical_age_ns=wheel_gyro_age;
+        return o;
+    }
+    YawFallback gate{options()};
+    Stamp stamp=0;
+    std::uint64_t sequence=0;
+    double variance=0.;
+    void retire(Fusion& f){
+        if(!stamp)return;
+        require(f.reset_source(prior)==Status::ok,"withdraw Jackal prior");
+        stamp=0;sequence=0;variance=0.;
+    }
+    void accept(Fusion& f,const Event& e){
+        if(e.id==lidar){gate.flow(e.t);retire(f);return;}
+        if(e.id=="wheel")gate.wheel(e.t,e.v.at(1));
+        else if(e.id=="imu")gate.gyro(e.t,e.v.at(0));
+        else throw std::runtime_error("unexpected Jackal gate input");
+        const auto v=gate.variance(e.t);
+        if(!v){retire(f);return;}
+        if(stamp&&e.t-stamp<50000000)return;
+        const auto snapshot=f.snapshot();
+        if(snapshot.planar_observability&&snapshot.planar_observability->physical_axes[4]){
+            retire(f);return;
+        }
+        const auto source=f.source(prior);
+        require(bool(source),"Jackal prior missing");
+        require(f.submit({*source,e.t,{},++sequence,{0.},{*v}})==Status::ok,"submit Jackal prior");
+        stamp=e.t;variance=*v;
+        bool new_interval=false;
+        const auto dt=gate.drift_time_increment(e.t,&new_interval);
+        if(new_interval)f.begin_lateral_drift_interval();
+        if(dt>0.)require(f.accumulate_lateral_drift(gate.drift_std(),dt)==Status::ok,"Jackal drift budget");
+    }
+};
+#endif
 int main(int argc,char** argv){
     try{
         require(argc==7||argc==10||argc==19,"usage: clearpath_replay events.csv mask backend ungated|lidar_nis output.jsonl summary.json [flow_x flow_y flow_z [nine row-major camera covariance entries]]");
         std::string mask=argv[2],backend_id=argv[3],profile=argv[4];
-        require(profile=="ungated"||profile=="lidar_nis","profile");
+        bool use_fallback=false;
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+        use_fallback=profile=="jackal_bounded";
+#endif
+        require(profile=="ungated"||profile=="lidar_nis"||use_fallback,"profile");
         std::set<std::string> enabled;
         if(mask!="none")for(auto& s:split(mask))require(!s.empty()&&enabled.insert(s).second,"duplicate mask source");
         std::ifstream in(argv[1]);std::ofstream out(argv[5]),summary(argv[6]);
@@ -85,7 +139,20 @@ int main(int argc,char** argv){
         }
         for(auto& id:enabled)require(models.count(id)>0,"mask source absent");
         BackendRegistry registry;
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+        std::optional<JackalFallback> fallback;
+        PlanarOptions options;
+        if(use_fallback){
+            require(argc==7&&(mask=="imu,lidar2d_0_laser,wheel"||mask=="imu,wheel")&&
+                models.size()==3&&models.at("wheel")=="wheel_twist"&&
+                models.at("imu")=="gyro_z"&&models.at(JackalFallback::lidar)=="lidar_twist_se2","Jackal fixture inputs");
+            options.pseudo_observations_reduce_pose_uncertainty=false;
+            fallback.emplace();
+        }
+        require(register_mherb_ekf(registry,options)==Status::ok&&register_mherb_ukf(registry,options)==Status::ok,"register");
+#else
         require(register_mherb_ekf(registry)==Status::ok&&register_mherb_ukf(registry)==Status::ok,"register");
+#endif
         auto backend=registry.create(backend_id);require(bool(backend),"backend");
         auto frames=std::make_shared<Frames>();
         const bool joint=models.count("flow")&&models.at("flow")=="camera_twist_se2";
@@ -116,6 +183,13 @@ int main(int argc,char** argv){
             }
             configs.push_back(c);
         }
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+        if(fallback){
+            SourceConfig c{JackalFallback::prior,"nonholonomic_lateral","base","odom"};
+            c.freshness_timeout_ns=JackalFallback::wheel_gyro_age;
+            configs.push_back(c);
+        }
+#endif
         require(fusion.configure_sources(configs)==Status::ok,"source config");
         std::map<std::string,std::uint64_t> seq,accepted,rejected,outliers;
         std::map<std::string,std::map<int,std::uint64_t>> statuses;
@@ -128,10 +202,18 @@ int main(int argc,char** argv){
                 auto handle=fusion.source(e.id);require(bool(handle),"source handle");
                 auto s=fusion.submit({*handle,e.t,{},++seq[e.id],e.v,e.model=="camera_twist_se2"?camera_cov:noise(e)});
                 ++statuses[e.id][static_cast<int>(s)];
-                if(s==Status::ok){++accepted[e.id];if(!initial)initial=e.t;}
+                if(s==Status::ok){
+                    ++accepted[e.id];if(!initial)initial=e.t;
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+                    if(fallback)fallback->accept(fusion,e);
+#endif
+                }
                 else {++rejected[e.id];if(s==Status::outlier)++outliers[e.id];}
                 continue;
             }
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+            if(fallback&&!fallback->gate.variance(e.t))fallback->retire(fusion);
+#endif
             if(initial)fusion.advance(e.t);
             auto est=fusion.snapshot();
             bool fresh=initial&&est.local_valid&&est.stamp==e.t;
@@ -139,6 +221,19 @@ int main(int argc,char** argv){
             ++ticks;valid+=fresh;physical_vy+=vy;
             out<<"{\"stamp_ns\":"<<e.t<<",\"valid\":"<<fresh<<",\"vy_observed\":"<<vy
                <<",\"trajectory_gap\":"<<est.trajectory_gap;
+#ifdef BENCHMARK_WITH_JACKAL_FALLBACK
+            if(fallback){
+                const bool modeled=fresh&&fallback->stamp&&!vy&&est.planar_observability&&
+                    est.planar_observability->supported_axes[4];
+                out<<",\"model_vy\":"<<modeled;
+                if(modeled){
+                    require(bool(est.twist_covariance)&&std::isfinite((*est.twist_covariance)[7]),
+                           "missing Jackal twist covariance");
+                    out<<",\"lateral_variance\":"<<fallback->variance
+                       <<",\"lateral_output_variance\":"<<std::max(fallback->variance,(*est.twist_covariance)[7]);
+                }
+            }
+#endif
             if(fresh){
                 const auto p=est.odom_from_base.translation;const auto q=est.odom_from_base.rotation_xyzw;
                 out<<",\"xyz\":["<<p[0]<<','<<p[1]<<','<<p[2]<<"],\"quat_xyzw\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';

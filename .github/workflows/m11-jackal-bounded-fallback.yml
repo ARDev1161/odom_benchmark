@@ -1,0 +1,56 @@
+name: M11 Jackal bounded fallback (simulation)
+on:
+  push:
+    branches: [test/m11-jackal-bounded-fallback]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned simulated sensor events
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48433247578" | jq -e '.conclusion == "success" and .head_sha == "6e6c91f9e746676f36572739d8a908b3ef9a601f"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16346759745/zip" > pinned.zip
+          echo "13d2dc601223e0cdb0db7024865ebffdf1e123c15d5634675ac3085667b22ff3  pinned.zip" | sha256sum -c -
+          unzip -p pinned.zip events/events.csv > events.csv
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48424653724" | jq -e '.conclusion == "success" and .head_sha == "d827b1376f2e51f42e2b0cbb6beb59bccd9ed405"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16343883747/zip" > capture.zip
+          echo "8207d0bcacae4d914af64f2404d0dbd357de2acb0ada41cd1404a6f8a1953b85  capture.zip" | sha256sum -c -
+          unzip capture.zip recording/recording.json recording/truth.jsonl
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build the real replay executable
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeigen3-dev python3-numpy python3-yaml
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DBENCHMARK_WITH_JACKAL_FALLBACK=ON -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Check nominal, unarmed and blacked-out replay with estimator-independent scoring
+        run: |
+          /usr/bin/python3 -m unittest discover -s benchmark
+          /usr/bin/python3 benchmark/audit_jackal_bounded_fallback.py events.csv recording build-replay/clearpath_replay result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jackal-bounded-fallback-audit
+          path: |
+            result/*.json
+            result/*.jsonl

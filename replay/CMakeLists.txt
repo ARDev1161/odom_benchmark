@@ -28,3 +28,8 @@ endif()
 
 add_executable(clearpath_replay clearpath_replay.cpp)
 target_link_libraries(clearpath_replay PRIVATE odom::odom odom::mherb odom::mherb_ukf)
+
+option(BENCHMARK_WITH_JACKAL_FALLBACK "Build the pinned Jackal-only fallback audit profile" OFF)
+if(BENCHMARK_WITH_JACKAL_FALLBACK)
+  target_compile_definitions(clearpath_replay PRIVATE BENCHMARK_WITH_JACKAL_FALLBACK)
+endif()
