@@ -1,0 +1,197 @@
+name: M11 X500 continuous-capture IMU A/B
+on:
+  push:
+    branches: [test/m11-x500-continuous-imu]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inertial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        revision: [baseline, candidate]
+        include:
+          - revision: baseline
+            core: 6f95b781b6ea9c71e8f0db357ae7f8edc9723d35
+          - revision: candidate
+            core: db342075f18622782e7d81c15d06bf6eef229229
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: ${{ matrix.core }}
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: joslo2345/kalman-cpp
+          ref: 1dc5c0db5810c6d1a42080155d0dd649b2e31f8d
+          path: upstream/linear-kalman
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gtsam-cache
+        with:
+          path: ${{ runner.temp }}/gtsam-install
+          key: gtsam-4.3.0-71a25ca3-ubuntu24-gcc-v1
+      - uses: actions/checkout@v4
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        with:
+          repository: borglab/gtsam
+          ref: 71a25ca36c084cbad1f872e812d6d97fbadfdb05
+          path: upstream/gtsam
+          persist-credentials: false
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build python3-numpy ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+      - name: Build pinned GTSAM
+        if: steps.gtsam-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S upstream/gtsam -B "$RUNNER_TEMP/gtsam-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gtsam-install" \
+            -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_BUILD_UNSTABLE=OFF \
+            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_BUILD_TIMING_ALWAYS=OFF \
+            -DGTSAM_BUILD_PYTHON=OFF -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
+            -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_SUPPORT_NESTED_DISSECTION=OFF \
+            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF -DGTSAM_BUILD_WITH_CCACHE=OFF \
+            -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
+          cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Instrument identical rejection paths without altering estimator decisions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def edit(path, replacements):
+              p = Path(path)
+              src = p.read_text()
+              for old, new in replacements:
+                  if src.count(old) != 1:
+                      raise SystemExit(f"unexpected source in {path}: {old}")
+                  src = src.replace(old, new, 1)
+              p.write_text(src)
+
+          edit("upstream/libodom/src/inertial_motion.cpp", [
+              ("#include <cmath>", "#include <cmath>\n#include <iostream>\n#include <Eigen/Eigenvalues>\n#include <iomanip>"),
+              ("    try{\n        auto params=", """    auto fail=[&](const char* stage, double value=0.) -> InertialPredictionQuery {
+                  std::cerr<<"X500_CORE_DIAGNOSTIC "<<stage<<" start_ns="<<m.start<<" end_ns="<<m.end
+                       <<" value="<<value<<" prior_max_cov="<<p.covariance.cwiseAbs().maxCoeff()<<'\\n';
+                  return {Status::numerical_failure,{}};
+              };
+              try{
+                  auto params="""),
+              ("if(r.size()!=15||!r.allFinite()||r.norm()>1e-7)return {Status::numerical_failure,{}};",
+               'if(r.size()!=15||!r.allFinite()||r.norm()>1e-7)return fail("factor_residual",r.norm());'),
+              ("if(!A.allFinite()||!B.allFinite())return {Status::numerical_failure,{}};",
+               'if(!A.allFinite()||!B.allFinite())return fail("nonfinite_jacobian");'),
+              ("if(!lu.isInvertible())return {Status::numerical_failure,{}};",
+               'if(!lu.isInvertible())return fail("singular_implicit_jacobian");'),
+              ("if(!spd(R))return {Status::numerical_failure,{}};",
+               'if(!spd(R))return fail("residual_covariance",R.cwiseAbs().maxCoeff());'),
+              ("if(!valid(next)||!bounded(F)||!spd(Q)||!spd(cov))return {Status::numerical_failure,{}};",
+               """if(!valid(next))return fail("invalid_state");
+                  if(!bounded(F))return fail("transition",F.cwiseAbs().maxCoeff());
+                  if(!spd(Q))return fail("process_covariance",Q.cwiseAbs().maxCoeff());
+                  if(!spd(cov)){
+                      const bool finite=cov.allFinite();
+                      const bool symmetric=finite&&cov.isApprox(cov.transpose(),1e-10);
+                      const bool positive=symmetric&&Eigen::LLT<InertialCovariance>(cov).info()==Eigen::Success;
+                      const double peak=cov.cwiseAbs().maxCoeff();
+                      std::cerr<<std::setprecision(17)<<"X500_COVARIANCE finite="<<finite<<" symmetric="<<symmetric
+                               <<" llt_positive="<<positive<<" max_abs="<<peak<<" interval_ns="<<(m.end-p.stamp)
+                               <<" prior_diag=["<<p.covariance.diagonal().transpose()<<"]"
+                               <<" posterior_diag=["<<cov.diagonal().transpose()<<"]";
+                      if(symmetric){
+                          Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> raw(Eigen::MatrixXd(cov),Eigen::EigenvaluesOnly);
+                          if(raw.info()==Eigen::Success)
+                              std::cerr<<" raw_eigen_min="<<raw.eigenvalues().minCoeff()<<" raw_eigen_max="<<raw.eigenvalues().maxCoeff();
+                      }
+                      if(positive){
+                          Eigen::VectorXd d=cov.diagonal().array().sqrt().inverse().matrix();
+                          Eigen::MatrixXd scaled=d.asDiagonal()*cov*d.asDiagonal();
+                          Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> corr(scaled,Eigen::EigenvaluesOnly);
+                          if(corr.info()==Eigen::Success)
+                              std::cerr<<" corr_eigen_min="<<corr.eigenvalues().minCoeff()<<" corr_eigen_max="<<corr.eigenvalues().maxCoeff();
+                      }
+                      std::cerr<<'\\n';
+                      return fail(positive&&peak>1e10?"posterior_covariance_bound_only":"posterior_covariance_numerical",peak);
+                  }"""),
+              ("return {Status::ok,InertialPrediction{{m.end,next,cov},F,Q}};\n    }catch(const std::exception&){return {Status::numerical_failure,{}};}",
+               'return {Status::ok,InertialPrediction{{m.end,next,cov},F,Q}};\n    }catch(const std::exception& e){std::cerr << e.what() << "\\n"; return fail("exception");}'),
+          ])
+          edit("replay/inertial_replay.cpp", [
+              ('bool gps=mask=="all"||mask=="gps"||mask=="all_ungated"||mask=="imu_dropout";', 'const bool gps=false;'),
+              ("++imu_status[fusion.submit(m)];", """auto status=fusion.submit(m);
+                  auto &count=imu_status[status];
+                  if(status!=Status::ok && count==0){
+                      auto snap=fusion.snapshot();
+                      std::cerr << "X500_IMU_STATUS code="<<static_cast<int>(status)<<" start_ns="<<start
+                           <<" end_ns="<<t<<" posterior_stamp_ns="<<snap.stamp
+                           <<" gap="<<snap.trajectory_gap<<" prior_valid="<<snap.local_valid<<'\\n';
+                  }
+                  ++count;"""),
+              ('}else if(kind=="gps"){', '}else if(kind=="gps"){\n                throw std::runtime_error("GPS evidence prohibited in X500 IMU diagnostic");'),
+          ])
+          PY
+      - name: Build exact libodom inertial backend
+        run: |
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          cmake -S replay -B build-inertial -DCMAKE_BUILD_TYPE=Release \
+            -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" \
+            -DLIBODOM_LINEAR_KF_INCLUDE_DIR="$PWD/upstream/linear-kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gtsam-install" -DLIBODOM_WITH_INERTIAL_MOTION=ON
+          cmake --build build-inertial --target inertial_replay --parallel 2
+      - name: Diagnose three integrity-checked flights with IMU only and no-input control
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/gtsam-install/lib:$RUNNER_TEMP/gtsam-install/lib64:${LD_LIBRARY_PATH:-}"
+          mkdir -p results
+          failed=0
+          for i in 0 1 2; do
+            d="results/route-$i"
+            mkdir -p "$d"
+            case $i in
+              0) artifact=15517923621; digest=8403dc47f3171370e163bc059e412a6ad5be23cddc448ac4bb80e433cc436953;;
+              1) artifact=15519535016; digest=78c51746db4d171ed0ce09b7d9f80586417e5bbe01d6b780d16b00b9fec000bd;;
+              2) artifact=16344299478; digest=454944973a185839ad75b375fe818d8328812ae9a31a73d5a98dc7d8300356f4;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$d/recording.zip"
+            printf '%s  %s\n' "$digest" "$d/recording.zip" | sha256sum -c -
+            unzip -q "$d/recording.zip" -d "$d/recording"
+            rm "$d/recording.zip"
+            python3 benchmark/export_gnss_ahrs.py --root "$d/recording" --robot x500 --output "$d/raw"
+            touch "$d/no-fixes.txt"
+            python3 benchmark/export_inertial.py --root "$d/raw" --fix "$d/no-fixes.txt" --output "$d/imu" --recording "$d/recording"
+            jq -e '(.recorder_ready_stamp_ns | type == "number") and .gap_events == 0 and .gps_valid == 0' "$d/imu/normalization.json"
+            for mask in imu none imu_dropout; do
+              p="$d/imu/$mask"
+              build-inertial/inertial_replay "$d/imu/initial.txt" "$d/imu/events.txt" "$mask" "$p.jsonl" 2> >(tee "$p.diagnostics.txt" >&2) | tee "$p.summary.txt"
+              python3 benchmark/evaluator.py --truth "$d/recording/truth.jsonl" --estimates "$p.jsonl" --space se3 --output "$p.metrics.json"
+            done
+            jq -e '(.ticks > 1000) and (.valid == .ticks) and (.gap_events == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/imu.summary.txt") || failed=1
+            jq -e '(.valid == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/none.summary.txt") || failed=1
+            jq -e '(.valid > 0) and (.valid < .ticks) and (.gap_events == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/imu_dropout.summary.txt") || failed=1
+            rm -rf "$d/recording/sensors"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-continuous-inertial-${{ matrix.revision }}
+          path: results/
