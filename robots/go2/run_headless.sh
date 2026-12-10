@@ -22,11 +22,21 @@ pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
-  rm -f "$output/"{raw.urdf,go2.urdf,headless.sdf,champ-urdf.yaml}
+  rm -f "$output/"{raw.urdf,go2.urdf,headless.sdf,champ-urdf.yaml,converted.sdf,go2-contact.sdf}
 }
 trap cleanup EXIT
 bg() { local log="$1"; shift; setsid "$@" >"$output/$log.log" 2>&1 & pids+=("$!"); }
 
+model_file="$output/go2.urdf"
+contact_args=()
+if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
+  gz sdf -p "$output/go2.urdf" >"$output/converted.sdf"
+  python3 "$script_dir/contact_probe.py" instrument "$output"
+  model_file="$output/go2-contact.sdf"
+  for leg in lf rf lh rh; do
+    contact_args+=("/m11_go2_contact/$leg@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts")
+  done
+fi
 bg gazebo gz sim -s -r --headless-rendering "$output/headless.sdf"
 ready=false
 for i in {1..45}; do
@@ -41,9 +51,9 @@ bg state_publisher ros2 run robot_state_publisher robot_state_publisher "$output
 bg bridge ros2 run ros_gz_bridge parameter_bridge \
   '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
   '/imu/data@sensor_msgs/msg/Imu[gz.msgs.IMU' \
-  '/m11_go2_truth@nav_msgs/msg/Odometry[gz.msgs.Odometry' \
+  '/m11_go2_truth@nav_msgs/msg/Odometry[gz.msgs.Odometry' "${contact_args[@]}" \
   --ros-args -r /m11_go2_truth:=/reference/go2_truth
-timeout 50 ros2 run ros_gz_sim create -world default -name go2 -file "$output/go2.urdf" -z 0.375 \
+timeout 50 ros2 run ros_gz_sim create -world default -name go2 -file "$model_file" -z 0.375 \
   >"$output/spawn.log" 2>&1
 bg champ ros2 run champ_base quadruped_controller_node --ros-args \
   -p use_sim_time:=true -p gazebo:=true -p hardware_connected:=false \
@@ -61,4 +71,19 @@ if [ "$(grep -c 'active' "$output/controller-state.log")" -ne 2 ] ||
   grep -Eq 'inactive|unconfigured' "$output/controller-state.log"; then
   echo "Both commanded controllers must be active" >&2; exit 1
 fi
+if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
+  rm -f "$output/"{contact-ready,contact-stop}
+  bg contacts python3 "$script_dir/contact_probe.py" record "$output"
+  contact_pid="${pids[-1]}"
+  for i in {1..80}; do
+    [[ -f "$output/contact-ready" ]] && break
+    sleep .1
+  done
+  [[ -f "$output/contact-ready" ]] || { cat "$output/contacts.log"; exit 1; }
+fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/scenario.py" "$output"
+if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
+  touch "$output/contact-stop"
+  wait "$contact_pid"
+  python3 "$script_dir/contact_probe.py" report "$output"
+fi
