@@ -1,0 +1,34 @@
+name: M11 Ridgeback matched LiDAR ablation
+on:
+  push:
+    branches: [test/m11-ridgeback-paired-lidar]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s benchmark -p test_ridgeback_paired_lidar.py
+      - name: Verify fresh capture and immutable replay provenance, then score common timestamps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p capture replay-input
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16344671298/zip" > capture.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16349282391/zip" > replay.zip
+          echo 'ee090522da3c468c2ed5f04c4e4ff8a6134c7b2afd3b854d2e6b27aee1eefe01  capture.zip' | sha256sum -c -
+          echo '031f9d3c21a488134f108f9de466eb58f1f8e6f27d21c924f52762423d5dd803  replay.zip' | sha256sum -c -
+          unzip -q capture.zip -d capture
+          unzip -q replay.zip -d replay-input
+          python3 benchmark/ridgeback_paired_lidar.py capture replay-input | tee paired.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ridgeback-paired-lidar
+          path: paired.txt
+          if-no-files-found: error
