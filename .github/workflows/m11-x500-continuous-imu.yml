@@ -86,7 +86,7 @@ jobs:
               p.write_text(src)
 
           edit("upstream/libodom/src/inertial_motion.cpp", [
-              ("#include <cmath>", "#include <cmath>\n#include <iostream>"),
+              ("#include <cmath>", "#include <cmath>\n#include <iostream>\n#include <Eigen/Eigenvalues>\n#include <iomanip>"),
               ("    try{\n        auto params=", """    auto fail=[&](const char* stage, double value=0.) -> InertialPredictionQuery {
                   std::cerr<<"X500_CORE_DIAGNOSTIC "<<stage<<" start_ns="<<m.start<<" end_ns="<<m.end
                        <<" value="<<value<<" prior_max_cov="<<p.covariance.cwiseAbs().maxCoeff()<<'\\n';
@@ -106,7 +106,30 @@ jobs:
                """if(!valid(next))return fail("invalid_state");
                   if(!bounded(F))return fail("transition",F.cwiseAbs().maxCoeff());
                   if(!spd(Q))return fail("process_covariance",Q.cwiseAbs().maxCoeff());
-                  if(!spd(cov))return fail("posterior_covariance",cov.cwiseAbs().maxCoeff());"""),
+                  if(!spd(cov)){
+                      const bool finite=cov.allFinite();
+                      const bool symmetric=finite&&cov.isApprox(cov.transpose(),1e-10);
+                      const bool positive=symmetric&&Eigen::LLT<InertialCovariance>(cov).info()==Eigen::Success;
+                      const double peak=cov.cwiseAbs().maxCoeff();
+                      std::cerr<<std::setprecision(17)<<"X500_COVARIANCE finite="<<finite<<" symmetric="<<symmetric
+                               <<" llt_positive="<<positive<<" max_abs="<<peak<<" interval_ns="<<(m.end-p.stamp)
+                               <<" prior_diag=["<<p.covariance.diagonal().transpose()<<"]"
+                               <<" posterior_diag=["<<cov.diagonal().transpose()<<"]";
+                      if(symmetric){
+                          Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> raw(Eigen::MatrixXd(cov),Eigen::EigenvaluesOnly);
+                          if(raw.info()==Eigen::Success)
+                              std::cerr<<" raw_eigen_min="<<raw.eigenvalues().minCoeff()<<" raw_eigen_max="<<raw.eigenvalues().maxCoeff();
+                      }
+                      if(positive){
+                          Eigen::VectorXd d=cov.diagonal().array().sqrt().inverse().matrix();
+                          Eigen::MatrixXd scaled=d.asDiagonal()*cov*d.asDiagonal();
+                          Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> corr(scaled,Eigen::EigenvaluesOnly);
+                          if(corr.info()==Eigen::Success)
+                              std::cerr<<" corr_eigen_min="<<corr.eigenvalues().minCoeff()<<" corr_eigen_max="<<corr.eigenvalues().maxCoeff();
+                      }
+                      std::cerr<<'\\n';
+                      return fail(positive&&peak>1e10?"posterior_covariance_bound_only":"posterior_covariance_numerical",peak);
+                  }"""),
               ("return {Status::ok,InertialPrediction{{m.end,next,cov},F,Q}};\n    }catch(const std::exception&){return {Status::numerical_failure,{}};}",
                'return {Status::ok,InertialPrediction{{m.end,next,cov},F,Q}};\n    }catch(const std::exception& e){std::cerr << e.what() << "\\n"; return fail("exception");}'),
           ])
