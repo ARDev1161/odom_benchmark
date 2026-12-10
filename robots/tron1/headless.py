@@ -15,6 +15,7 @@ import mujoco
 import numpy as np
 
 from wheel_support import SupportProbe
+from fault_support import CASES, Fault
 
 ROBOT_SHA = "8e44031d1e7aebb54e493f100c9d10a6963d9855"
 POLICY_SHA = "f15f78343a6ac0e908720a26b3dc4d8a5efc6843"
@@ -72,7 +73,7 @@ def verify_checkout(path, expected):
         raise ValueError(f"dirty upstream checkout at {path}")
 
 
-def capture(robot, policy, out, wheel_support_eval=False):
+def capture(robot, policy, out, wheel_support_eval=False, fault_case=None):
     verify_checkout(robot, ROBOT_SHA)
     verify_checkout(policy, POLICY_SHA)
     xml = robot / "pointfoot" / ROBOT_TYPE / "xml/robot.xml"
@@ -111,11 +112,17 @@ def capture(robot, policy, out, wheel_support_eval=False):
     up_cos = []
     knots = {}
     probe = SupportProbe(model) if wheel_support_eval else None
+    fault = Fault(fault_case, model, model.geom('floor').id, *(g.id for g in wheels)) if fault_case else None
     support_log = ((out / "wheel_support_eval.jsonl").open("w") if probe else nullcontext())
 
     with (out / "sensors.jsonl").open("w") as sensor_log, (out / "truth.jsonl").open("w") as truth_log, support_log as evaluation:
         for i in range(12 * controller.loop_frequency):
             t = i * output_period
+            if fault is not None:
+                fault.update(round(t * 1000))
+                # Deterministic in-plane disturbance only in the low-traction fixture.
+                data.xfrc_applied[model.body('base_Link').id, 0] = 70.0 if fault.active and fault_case == 'both_low_traction' else 0.0
+                mujoco.mj_forward(model, data)
             stamp = round(data.time * 1e9)
             q = data.qpos[qidx].tolist()
             dq = data.qvel[vidx].tolist()
@@ -188,8 +195,11 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--wheel-support-eval", action="store_true",
                         help="record a separate simulator-only wheel support evaluator stream")
+    parser.add_argument('--fault-eval', choices=CASES, help='simulation-only perturbation; separate evaluator required')
     args = parser.parse_args()
-    capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval)
+    if args.fault_eval and not args.wheel_support_eval:
+        parser.error('--fault-eval requires --wheel-support-eval')
+    capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval, fault_case=args.fault_eval)
 
 
 if __name__ == "__main__":
