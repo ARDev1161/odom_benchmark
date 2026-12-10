@@ -61,16 +61,17 @@ jobs:
           cd hexapod-upstream
           colcon build --base-paths src --packages-select Hexapod_Robot_description hexapod_gait
       - name: Capture fresh reverse and clockwise moving arc
+        id: capture
         shell: bash
         env:
           M11_HEXAPOD_CONTACT_AUDIT: '1'
           M11_HEXAPOD_ROUTE: holdout
         run: M11_HEXAPOD_WORLD="$PWD/eval-world.sdf" bash robots/hexapod/run_headless_smoke.sh hexapod-upstream hexapod-results
       - name: Measure material-point slip even if gait did not realize the intended route
-        if: always()
+        if: ${{ always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         run: python3 robots/hexapod/material_slip.py hexapod-results "$M11_HEXAPOD_SURFACE"
       - name: Evaluate unchanged estimator on this run
-        if: always()
+        if: ${{ always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         shell: bash
         run: |
           set -eo pipefail

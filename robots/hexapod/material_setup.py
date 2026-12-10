@@ -1,5 +1,6 @@
 """Prepare only a throwaway Hexapod simulator checkout and floor SDF."""
 import argparse
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape, quoteattr
@@ -28,7 +29,9 @@ def instrument_xacro(source, plugin, output, low_mu):
 
 
 def instrument_world(source, low_mu):
-    root = ET.fromstring(source)
+    # Installed empty.sdf documents gz CLI --flags in a comment; libsdformat
+    # accepts them but strict XML parsers reject embedded double hyphens.
+    root = ET.fromstring(re.sub(r'<!--.*?-->', '', source, flags=re.S))
     world = root.find("world[@name='empty']")
     ground = world.find("model[@name='ground_plane']")
     link = ground.find("link[@name='link']")

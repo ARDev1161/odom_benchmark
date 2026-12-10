@@ -35,7 +35,7 @@ class SlipSetupTest(unittest.TestCase):
     def test_only_experiment_is_given_an_instrumented_floor(self):
         from xml.etree import ElementTree as ET
         from material_setup import instrument_world
-        text = """<sdf><world name="empty"><model name="ground_plane"><static>true</static>
+        text = """<!-- gz service --reqtype example -->\n<sdf><world name="empty"><model name="ground_plane"><static>true</static>
         <link name="link"><collision name="collision"><geometry><plane><normal>0 0 1</normal>
         </plane></geometry></collision></link></model></world></sdf>"""
         self.assertIsNone(ET.fromstring(instrument_world(text, False)).find(".//surface"))
