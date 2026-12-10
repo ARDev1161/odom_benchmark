@@ -32,6 +32,9 @@ contact_args=()
 if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
   gz sdf -p "$output/go2.urdf" >"$output/converted.sdf"
   python3 "$script_dir/contact_probe.py" instrument "$output"
+  if [[ -n "${GO2_SLIP_PLUGIN:-}" ]]; then
+    python3 "$script_dir/material_slip.py" "$output" --instrument
+  fi
   model_file="$output/go2-contact.sdf"
   for leg in lf rf lh rh; do
     contact_args+=("/m11_go2_contact/$leg@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts")
