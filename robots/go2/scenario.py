@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import time
 import xml.etree.ElementTree as ET
@@ -12,6 +13,32 @@ JOINTS = {
     for leg in ("lf", "rf", "lh", "rh")
     for joint in ("hip", "upper_leg", "lower_leg")
 }
+
+
+def command(t, route):
+    if route not in ("straight", "figure_s"):
+        raise ValueError("unknown simulated route")
+    if not 2 <= t < 9:
+        return 0., 0.
+    yaw = 0.
+    if route == "figure_s":
+        if 3.5 <= t < 6:
+            yaw = .20
+        elif 6 <= t < 8.5:
+            yaw = -.20
+    return .15, yaw
+
+
+def ground_friction(world, lower):
+    if not lower:
+        return None
+    floor = world.find("model[@name='ground_plane']/link[@name='link']/collision[@name='collision']")
+    if floor is None or floor.find("geometry/plane") is None or floor.find("surface") is not None:
+        raise ValueError("pinned unmodified floor collision changed")
+    ode = ET.SubElement(ET.SubElement(ET.SubElement(floor, "surface"), "friction"), "ode")
+    for coefficient in ("mu", "mu2"):
+        ET.SubElement(ode, coefficient).text = "0.05"
+    return .05
 
 
 def prepare(world_src, urdf, output):
@@ -28,7 +55,16 @@ def prepare(world_src, urdf, output):
     ET.SubElement(world_node, "plugin", {
         "filename": "gz-sim-imu-system", "name": "gz::sim::systems::Imu",
     })
+    route = os.environ.get("GO2_ROUTE", "straight")
+    surface = os.environ.get("GO2_SURFACE", "nominal")
+    if surface not in ("nominal", "low_mu") or (surface == "low_mu" and route != "figure_s"):
+        raise ValueError("invalid turn challenge surface")
+    coefficient = ground_friction(world_node, surface == "low_mu")
     world.write(output / "headless.sdf", encoding="unicode")
+    if route == "figure_s":
+        (output / "surface.json").write_text(json.dumps(
+            {"surface": surface, "floor_sdf_ode_mu": coefficient, "floor_sdf_ode_mu2": coefficient,
+             "meaning": "requested Gazebo ground collision parameters, not measured slip"}) + "\n")
 
     robot = ET.parse(urdf)
     odom = robot.getroot().find(".//plugin[@name='gz::sim::systems::OdometryPublisher']")
@@ -66,6 +102,7 @@ def capture(output):
 
     output.mkdir(parents=True, exist_ok=True)
     streams = {name: [] for name in ("imu", "joints", "truth")}
+    route = os.environ.get("GO2_ROUTE", "straight")
     clock = 0
 
     def add_clock(msg):
@@ -112,8 +149,7 @@ def capture(output):
                 continue
             t = (clock - start) / 1e9
             msg = Twist()
-            if 2 <= t < 9:
-                msg.linear.x = 0.15
+            msg.linear.x, msg.angular.z = command(t, route)
             pub.publish(msg)
             if t >= 10:
                 break
@@ -151,11 +187,12 @@ def capture(output):
     if not all(math.isfinite(x) for t in gt for x in t["xyz"] + t["quat_xyzw"]):
         raise ValueError("invalid ground truth")
     displacement = math.dist(gt[0]["xyz"][:2], gt[-1]["xyz"][:2])
-    if displacement < 0.25:
+    if route == "straight" and displacement < 0.25:
         raise ValueError(f"walk did not move 0.25 m: {displacement}")
-    if min(r["xyz"][2] for r in gt) < 0.13 or min(
-        1 - 2 * (r["quat_xyzw"][0]**2 + r["quat_xyzw"][1]**2) for r in gt
-    ) < 0.6:
+    min_height = min(r["xyz"][2] for r in gt)
+    min_up_z = min(1 - 2 * (r["quat_xyzw"][0]**2 + r["quat_xyzw"][1]**2) for r in gt)
+    nominal_upright = min_height >= .13 and min_up_z >= .6
+    if route == "straight" and not nominal_upright:
         raise ValueError("simulated body fell or reference height/tilt invalid")
     if max(
         max(j["position"][k] for j in joint) - min(j["position"][k] for j in joint)
@@ -168,6 +205,9 @@ def capture(output):
                   largest_gap_ms=dict(imu=imu_gap/1e6, joints=joint_gap/1e6, reference=gt_gap/1e6),
                   reference="Gazebo 3D OdometryPublisher; evaluation only",
                   contacts="unavailable; no fabricated leg odometry")
+    if route == "figure_s":
+        report["figure_s"] = dict(min_height_m=min_height, min_up_z=min_up_z,
+                                  passes_upright_check=nominal_upright)
     (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
 
