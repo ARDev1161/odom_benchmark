@@ -2,9 +2,6 @@ name: M11 Jackal lateral-support audit
 on:
   push:
     branches: [test/m11-jackal-lateral-support]
-    paths:
-      - .github/workflows/m11-jackal-lateral-support.yml
-      - benchmark/audit_jackal_lateral_support.py
   workflow_dispatch:
 permissions:
   contents: read
