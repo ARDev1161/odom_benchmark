@@ -67,7 +67,8 @@ def main():
     biased=a.out/"fault.csv";biased.write_text(text)
     print("RIDGEBACK_LATERAL_FAULT_WINDOWS",json.dumps(dict(windows=windows,anchor_ns=first,anchor_kind=anchor_kind,affected_wheel_samples=counts,simulation_physics_changed=False)),flush=True)
     variants={"wheel":"imu,wheel","lidar0":"imu,lidar2d_0_laser,wheel","lidar1":"imu,lidar2d_1_laser,wheel","both":"imu,lidar2d_0_laser,lidar2d_1_laser,wheel"}
-    expected={k:meta["counts"][k] for k in meta["sources"]}
+    # Clock is an event-stream count, not a measurement source.
+    expected=meta["counts"]
     for backend in ("mherb.ekf","mherb.ukf"):
         arms={}
         for model,csvfile in (("nominal",raw),("fault",biased)):
