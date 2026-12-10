@@ -9,7 +9,7 @@ from evaluator import errors, interpolate, load, validate, yaw
 
 GAP_NS = 100_000_000
 
-def compare(truth, floor, arms):
+def compare(truth, floor, arms, until=None):
     validate(truth, True)
     times = [r["stamp_ns"] for r in truth]
     grid = None
@@ -32,7 +32,7 @@ def compare(truth, floor, arms):
         counts = [0,0]
         for r in rows:
             t=r["stamp_ns"]
-            if t<floor:
+            if t<floor or until is not None and t>=until:
                 continue
             counts[0]+=1
             if not r["valid"]:
