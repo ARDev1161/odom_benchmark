@@ -39,7 +39,7 @@ sim_pid=$!
 setsid ros2 launch hexapod_gait gait.launch.py >"$results/gait.log" 2>&1 &
 gait_pid=$!
 rc=0
-python3 "$smoke_dir/headless_smoke.py" --output "$results" || rc=$?
+python3 "$smoke_dir/headless_smoke.py" --output "$results" --route "${M11_HEXAPOD_ROUTE:-nominal}" || rc=$?
 timeout 12 ros2 topic list -t --no-daemon --spin-time 2 >"$results/topic-inventory.txt" 2>&1 || true
 if [[ -f "$results/report.json" ]]; then cat "$results/report.json"; fi
 exit "$rc"
