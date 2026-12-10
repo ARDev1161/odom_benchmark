@@ -1,0 +1,49 @@
+name: M11 X500 preflight gyro-bias audit
+on:
+  push:
+    branches: [test/m11-x500-preflight-bias]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s benchmark -p test_x500_preflight_bias.py
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-numpy ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+      - name: Audit preflight support on three pinned recordings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p reports
+          for i in 0 1 2; do
+            d="$RUNNER_TEMP/x500-preflight-$i"
+            mkdir -p "$d"
+            case $i in
+              0) artifact=15517923621; digest=8403dc47f3171370e163bc059e412a6ad5be23cddc448ac4bb80e433cc436953;;
+              1) artifact=15519535016; digest=78c51746db4d171ed0ce09b7d9f80586417e5bbe01d6b780d16b00b9fec000bd;;
+              2) artifact=16344299478; digest=454944973a185839ad75b375fe818d8328812ae9a31a73d5a98dc7d8300356f4;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$d/recording.zip"
+            printf '%s  %s\n' "$digest" "$d/recording.zip" | sha256sum -c -
+            unzip -q "$d/recording.zip" -d "$d/recording"
+            python3 benchmark/export_gnss_ahrs.py --root "$d/recording" --robot x500 --output "$d/raw" --ahrs-only
+            echo "X500_PREFLIGHT_CASE $i artifact=$artifact"
+            python3 benchmark/x500_preflight_bias.py "$d/raw/imu.jsonl" "$d/recording/capture-integrity.json" | tee "reports/route-$i.txt"
+            rm -rf "$d"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-preflight-bias-audit
+          path: reports/
