@@ -55,6 +55,7 @@ def main():
         parser.error("run only in the isolated simulator environment from the workflow")
 
     import rclpy
+    import contact_capture
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
     from rclpy.qos import qos_profile_sensor_data
@@ -69,6 +70,8 @@ def main():
     counts = dict.fromkeys(("truth", "imu", "joints"), 0)
     rejected = dict.fromkeys(counts, 0)
     stamps, frames, phases, joint_origin = {}, {}, {}, {}
+    phase_bounds = {}
+    contact_transport = None
     sim_ns = 0
     last_pose = None
     joint_motion = 0.0
@@ -85,6 +88,9 @@ def main():
     errors = []
     try:
         with ExitStack() as stack:
+            if os.environ.get("M11_HEXAPOD_CONTACT_AUDIT") == "1":
+                contact_file = stack.enter_context((a.output / "contacts.jsonl").open("w"))
+                contact_transport = contact_capture.subscribe(node, contact_file)
             for message_type, (topic, key) in zip((Odometry, Imu, JointState), streams.items()):
                 out = stack.enter_context((a.output / f"{key}.jsonl").open("w"))
                 def callback(m, key=key, out=out):
@@ -140,7 +146,10 @@ def main():
                     if abs(sim_ns - stamps.get(key, 0)) > 500_000_000:
                         raise RuntimeError(f"{key} stopped during maneuver {name}")
                 phases[name] = last_pose
+                phase_bounds[name] = (start, sim_ns)
             errors = assess(phases, counts, joint_motion)
+        if contact_transport is not None:
+            errors.extend(contact_capture.report(a.output, phase_bounds, contact_transport))
     except (RuntimeError, TimeoutError) as exc:
         errors.append(str(exc))
     finally:
@@ -148,6 +157,7 @@ def main():
         a.output.joinpath("report.json").write_text(json.dumps({
             "scope": "Gazebo capture only, not odometry A/B acceptance",
             "samples": counts,
+            "phase_bounds_ns": phase_bounds,
             "rejected": rejected,
             "frames": {k: sorted(v) for k, v in frames.items()},
             "maneuver_end_pose_xyzyaw": phases,
