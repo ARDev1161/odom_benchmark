@@ -1,7 +1,7 @@
-name: M11 X500 continuous-capture IMU A/B
+name: M11 X500 propagation age and inertial observability
 on:
   push:
-    branches: [test/m11-x500-continuous-imu, test/m11-x500-covariance-attribution]
+    branches: [test/m11-x500-age-observability]
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
           required-ros-distributions: jazzy
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build python3-numpy ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
+          sudo apt-get install -y --no-install-recommends libeigen3-dev ninja-build python3-numpy python3-yaml ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap
       - name: Build pinned GTSAM
         if: steps.gtsam-cache.outputs.cache-hit != 'true'
         run: |
@@ -113,7 +113,37 @@ jobs:
                   if(!spd(Q))return fail("process_covariance",Q.cwiseAbs().maxCoeff());
                   static thread_local x500_covariance_diagnostic::Attribution<InertialCovariance> attribution;
                   attribution.observe(m.start, m.end, p.covariance, F, Q, cov);
-                  if(!spd(cov)){
+                  static thread_local double gyro_sq_dt = 0.;
+                  static thread_local int checkpoint = 0;
+                  static constexpr double ages[] = {20., 40., 80.};
+                  gyro_sq_dt += m.angular_velocity.squaredNorm() * dt;
+                  const double age = (m.end - attribution.first) * 1e-9;
+                  const bool sample = checkpoint < 3 && age >= ages[checkpoint] - 1e-9;
+                  const bool accepted_covariance = spd(cov);
+                  if ((sample || !accepted_covariance) && attribution.consistent && age > 0.) {
+                      const Eigen::Matrix3d rot = pose(next).rotation().matrix();
+                      const Eigen::Matrix3d gyro_to_pos = rot * attribution.phi.block<3,3>(3,12);
+                      const Eigen::Matrix3d pos_to_pos = rot * attribution.phi.block<3,3>(3,3);
+                      const double g = n.gravity.norm();
+                      const double ref = g * age * age * age / 6.;
+                      const double gain = gyro_to_pos.topRows<2>().norm() / std::sqrt(2.);
+                      const double gauge_error = (pos_to_pos.transpose()*pos_to_pos -
+                                                  Eigen::Matrix3d::Identity()).norm();
+                      const double check = attribution.relative_error(
+                          attribution.phi * attribution.initial * attribution.phi.transpose() +
+                          attribution.process, cov);
+                      std::cerr<<std::setprecision(12)
+                               <<"X500_AGE_OBSERVABILITY age_s="<<age
+                               <<" covariance_accepted="<<accepted_covariance
+                               <<" gyro_raw_rms_rad_s="<<std::sqrt(gyro_sq_dt/age)
+                               <<" gyro_gain_m_per_rad_s="<<gain
+                               <<" level_reference_m_per_rad_s="<<ref
+                               <<" gain_over_level_reference="<<gain/ref
+                               <<" translation_gauge_error="<<gauge_error
+                               <<" reconstruction_error="<<check<<'\\n';
+                  }
+                  if (sample) ++checkpoint;
+                  if(!accepted_covariance){
                       attribution.report(std::cerr);
                       const bool finite=cov.allFinite();
                       const bool symmetric=finite&&cov.isApprox(cov.transpose(),1e-10);
@@ -183,6 +213,16 @@ jobs:
             printf '%s  %s\n' "$digest" "$d/recording.zip" | sha256sum -c -
             unzip -q "$d/recording.zip" -d "$d/recording"
             rm "$d/recording.zip"
+            python3 - "$d/recording/sensors/metadata.yaml" <<'PY'
+          import json, sys, yaml
+          with open(sys.argv[1]) as file:
+              metadata = yaml.safe_load(file)["rosbag2_bagfile_information"]
+          topics = [{"name": row["topic_metadata"]["name"],
+                     "type": row["topic_metadata"]["type"],
+                     "count": row["message_count"]}
+                    for row in metadata["topics_with_message_count"]]
+          print("X500_RECORDED_TOPICS " + json.dumps(topics, sort_keys=True))
+          PY
             python3 benchmark/export_gnss_ahrs.py --root "$d/recording" --robot x500 --output "$d/raw"
             touch "$d/no-fixes.txt"
             python3 benchmark/export_inertial.py --root "$d/raw" --fix "$d/no-fixes.txt" --output "$d/imu" --recording "$d/recording"
@@ -195,6 +235,18 @@ jobs:
             jq -e '(.ticks > 1000) and (.valid == .ticks) and (.gap_events == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/imu.summary.txt") || failed=1
             jq -e '(.valid == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/none.summary.txt") || failed=1
             jq -e '(.valid > 0) and (.valid < .ticks) and (.gap_events == 0) and (.gps_attempted == 0)' <(sed -n 's/^INERTIAL_REPLAY //p' "$d/imu/imu_dropout.summary.txt") || failed=1
+            python3 - "$d/imu/imu.diagnostics.txt" <<'PY'
+          import math, pathlib, sys
+          rows = [dict(part.split("=", 1) for part in line.split()[1:])
+                  for line in pathlib.Path(sys.argv[1]).read_text().splitlines()
+                  if line.startswith("X500_AGE_OBSERVABILITY ")]
+          sample = [row for row in rows if row["covariance_accepted"] == "1"]
+          assert [round(float(row["age_s"])) for row in sample] == [20, 40, 80], rows
+          for row in rows:
+              assert math.isfinite(float(row["gain_over_level_reference"])), row
+              assert float(row["translation_gauge_error"]) < 1e-6, row
+              assert float(row["reconstruction_error"]) < 1e-8, row
+          PY
             rm -rf "$d/recording/sensors"
           done
           exit "$failed"
