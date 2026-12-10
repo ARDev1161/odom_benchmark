@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run vendor WF_TRON1A MuJoCo dynamics + CPU ONNX policy without SDK or GUI."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,8 @@ from types import ModuleType, SimpleNamespace
 
 import mujoco
 import numpy as np
+
+from wheel_support import SupportProbe
 
 ROBOT_SHA = "8e44031d1e7aebb54e493f100c9d10a6963d9855"
 POLICY_SHA = "f15f78343a6ac0e908720a26b3dc4d8a5efc6843"
@@ -69,7 +72,7 @@ def verify_checkout(path, expected):
         raise ValueError(f"dirty upstream checkout at {path}")
 
 
-def capture(robot, policy, out):
+def capture(robot, policy, out, wheel_support_eval=False):
     verify_checkout(robot, ROBOT_SHA)
     verify_checkout(policy, POLICY_SHA)
     xml = robot / "pointfoot" / ROBOT_TYPE / "xml/robot.xml"
@@ -107,8 +110,10 @@ def capture(robot, policy, out):
     initial_z_m = float(data.qpos[2])
     up_cos = []
     knots = {}
+    probe = SupportProbe(model) if wheel_support_eval else None
+    support_log = ((out / "wheel_support_eval.jsonl").open("w") if probe else nullcontext())
 
-    with (out / "sensors.jsonl").open("w") as sensor_log, (out / "truth.jsonl").open("w") as truth_log:
+    with (out / "sensors.jsonl").open("w") as sensor_log, (out / "truth.jsonl").open("w") as truth_log, support_log as evaluation:
         for i in range(12 * controller.loop_frequency):
             t = i * output_period
             stamp = round(data.time * 1e9)
@@ -136,6 +141,8 @@ def capture(robot, policy, out):
             append = lambda f, x: f.write(json.dumps(x, allow_nan=False) + "\n")
             append(sensor_log, dict(stamp_ns=stamp, q=q, dq=dq, gyro=gyro, accel=accel))
             append(truth_log, dict(stamp_ns=stamp, position=pose, quat_wxyz=truth_quat))
+            if probe is not None:
+                append(evaluation, probe.read(model, data, stamp))
             up_cos.append(float(base.xmat[8]))
             if i in (3 * controller.loop_frequency, 6 * controller.loop_frequency, 9 * controller.loop_frequency):
                 knots[round(t)] = (np.asarray(pose[:2]), yaw)
@@ -169,6 +176,8 @@ def capture(robot, policy, out):
         forward_distance_m=float(displacement @ [math.cos(heading), math.sin(heading)]),
         turn_rad=math.atan2(math.sin(turn), math.cos(turn)),
     )
+    if probe is not None:
+        summary["wheel_geometry"] = probe.geometry
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
@@ -177,8 +186,10 @@ def main():
     parser.add_argument("robot", type=Path)
     parser.add_argument("policy", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--wheel-support-eval", action="store_true",
+                        help="record a separate simulator-only wheel support evaluator stream")
     args = parser.parse_args()
-    capture(args.robot, args.policy, args.output)
+    capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval)
 
 
 if __name__ == "__main__":
