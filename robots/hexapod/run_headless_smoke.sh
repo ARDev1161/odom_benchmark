@@ -34,7 +34,11 @@ cleanup() {
   done
 }
 trap cleanup EXIT
-setsid xvfb-run -a -s '-screen 0 1280x720x24'   ros2 launch Hexapod_Robot_description gazebo.launch.py headless:=true   >"$results/simulator.log" 2>&1 &
+world_arg=()
+if [[ -n "${M11_HEXAPOD_WORLD:-}" ]]; then
+  world_arg=("world:=${M11_HEXAPOD_WORLD}")
+fi
+setsid xvfb-run -a -s '-screen 0 1280x720x24'   ros2 launch Hexapod_Robot_description gazebo.launch.py headless:=true "${world_arg[@]}"   >"$results/simulator.log" 2>&1 &
 sim_pid=$!
 setsid ros2 launch hexapod_gait gait.launch.py >"$results/gait.log" 2>&1 &
 gait_pid=$!
