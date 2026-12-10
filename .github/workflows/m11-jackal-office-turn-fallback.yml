@@ -1,0 +1,55 @@
+name: M11 Jackal office turn fallback holdout
+on:
+  push:
+    branches: [test/m11-jackal-office-turn-fallback]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned simulated sensor events
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/144365821170" | jq -e '.conclusion == "success" and .name == "capture-and-replay (jackal, office/lower_loop)" and .run_id == 46896529743 and .head_sha == "dd2993427d5fc33608cb6a5d8953300bdb5dd477"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15743291590/zip" > pinned.zip
+          echo "36209ddc82121b9d38c7ae023c3b6c4043c88997abc0a9933bb7c662eeeed4b6  pinned.zip" | sha256sum -c -
+          unzip -q pinned.zip events/events.csv events/events.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15745095730/zip" > capture.zip
+          echo "e172af8d63fc4a49948e98f63fae10479041c08a20db3c211c23cef644d0bd20  capture.zip" | sha256sum -c -
+          unzip -q capture.zip recording/recording.json recording/truth.jsonl
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build the real replay executable
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeigen3-dev python3-numpy python3-yaml
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DBENCHMARK_WITH_JACKAL_FALLBACK=ON -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Check nominal, unarmed and blacked-out replay with estimator-independent scoring
+        run: |
+          /usr/bin/python3 -m unittest discover -s benchmark
+          /usr/bin/python3 benchmark/audit_jackal_bounded_fallback.py events/events.csv recording build-replay/clearpath_replay result --office
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jackal-office-turn-fallback-audit
+          path: |
+            result/*.json
+            result/*.jsonl
