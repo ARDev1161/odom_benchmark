@@ -1,0 +1,3 @@
+# BeerBot stages 1–3 cross-platform CI
+
+Experimental branch only. Baseline and candidate reuse identical recordings, robot geometry, and replay settings. Compare metrics per route and physical-source mask; assess missing or invalid estimates separately from pose error. X500 uses IMU-only propagation and no-input/dropout controls; GNSS is not fused. Waffle Pi exercises flow outages, and Clearpath tests its own available sensors. These are core simulation replay jobs, not ROS integration on those robots. The independent ROS Jazzy job builds the published wrapper against the candidate core and exercises its three new smoke tests. No BeerBot camera geometry or hardware settings are transferred.

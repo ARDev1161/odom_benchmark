@@ -1,0 +1,91 @@
+name: M11 fresh Waffle Pi four-source inputs
+on:
+  push:
+    branches: [test/m11-fresh-capture-replay]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        item:
+          - {world: calibration_arena, route: cross_loop, artifact: actual-optical-flow-long-0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48424653852'
+          name: ${{ matrix.item.artifact }}
+          path: capture
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: cb934219a3d5f331ffd64d273e9049413aa208ce
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned producers and fusion core
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake libeigen3-dev python3-numpy python3-opencv
+          source /opt/ros/jazzy/setup.bash
+          python3 -m unittest discover -s benchmark -p test_tb3_four_source_events.py -v
+          python3 -m unittest discover -s benchmark -p test_replay_window.py -v
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Recompute four physical-source events from the same bag
+        env:
+          WORLD: ${{ matrix.item.world }}
+          ROUTE: ${{ matrix.item.route }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 benchmark/tb3_four_source_events.py --recording capture --world "$WORLD" --route "$ROUTE" --seed 3 --rf2o build-rf2o/rf2o_pair_survey --output result/events
+          for repo in libodom rf2o kalman; do git -C "upstream/$repo" rev-parse HEAD > "result/$repo-revision.txt"; done
+      - name: All 16 source masks in EKF and UKF with separate evaluator
+        run: |
+          python3 benchmark/run_clearpath_replay_matrix.py --recording capture --events result/events --executable build-replay/clearpath_replay --output result/replay
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("result/replay/matrix-report.json").read_text())
+          # 16 masks + 8 lidar-containing NIS variants, for two backends.
+          assert r["source_count"]==4 and r["case_count"]==48
+          print("TB3_FOUR_SOURCE_COMPLETE",r["case_count"],"initial gauge unavailable",r["absolute_gauge_unavailable_cases"])
+          PY
+      - name: Explicit capture-ready replay with identical physical masks
+        run: |
+          python3 benchmark/replay_window.py --recording capture --events result/events --output result/ready-events
+          python3 benchmark/run_clearpath_replay_matrix.py --recording capture --events result/ready-events --executable build-replay/clearpath_replay --output result/ready-replay
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("result/ready-replay/matrix-report.json").read_text())
+          assert r["case_count"]==48 and r["absolute_gauge_unavailable_cases"]==0, "reference readiness still insufficient"
+          print("TB3_READY_REPLAY_COMPLETE",r["case_count"],"initial gauge unavailable",r["absolute_gauge_unavailable_cases"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-waffle-four-source-${{ matrix.item.world }}
+          path: result/
+          compression-level: 0

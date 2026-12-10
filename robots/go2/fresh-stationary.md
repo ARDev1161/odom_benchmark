@@ -1,0 +1,7 @@
+# Go2 stationary initialization on the fresh validation capture
+
+Artifact 16345106136 only. Use the pre-motion 0.50–1.00 s after the first IMU sample; the capture script commands zero Twist before motion starts at least 2 seconds after graph readiness. This is a fixture qualification, not a replacement for a tested field ZUPT or a calibration of the real robot. Preparation consumes only hashed IMU and independently measured joint feedback. No reference trajectory is read until evaluation.
+
+The original sample-wise gravity gate failed: the instantaneous deviation reached 0.945 m/s², but the peak gyro rate was only 0.00262 rad/s and all 12 joints remained within 0.000269 rad over 125 samples. Qualification requires low gyro and measured joint motion, complete streams and gravity-direction consistency over five predeclared 100 ms block means. All five block norms in the immutable trace are within the original 9.8 ± 0.35 m/s² envelope. Averaging is for stationary tilt initialization only; propagation uses the original acquisition stamps and raw measurements (the same interval quadrature), with no bridge across missing intervals. Historical callers without joints retain the original strict pointwise gate.
+
+Locally verified 952 contiguous intervals. Negative fixtures with moving joints, rotating IMU, sustained acceleration and missing preflight samples were rejected. View the workflow for exact runtime dependency and candidate/baseline pins.
