@@ -1,7 +1,7 @@
 name: M11 X500 continuous-capture IMU A/B
 on:
   push:
-    branches: [test/m11-x500-continuous-imu]
+    branches: [test/m11-x500-continuous-imu, test/m11-x500-covariance-attribution]
   workflow_dispatch:
 permissions:
   contents: read
@@ -72,8 +72,13 @@ jobs:
             -DGTSAM_BUILD_WITH_PRECOMPILED_HEADERS=OFF -DGTSAM_BUILD_WITH_WERROR=OFF
           cmake --build "$RUNNER_TEMP/gtsam-build" --parallel 2
           cmake --install "$RUNNER_TEMP/gtsam-build"
+      - name: Check covariance decomposition on a synthetic transition
+        run: |
+          c++ -std=c++17 -O2 -I/usr/include/eigen3 benchmark/test_x500_covariance_attribution.cpp -o "$RUNNER_TEMP/test-attribution"
+          "$RUNNER_TEMP/test-attribution"
       - name: Instrument identical rejection paths without altering estimator decisions
         run: |
+          cp benchmark/x500_covariance_attribution.hpp upstream/libodom/src/
           python3 - <<'PY'
           from pathlib import Path
           def edit(path, replacements):
@@ -86,7 +91,7 @@ jobs:
               p.write_text(src)
 
           edit("upstream/libodom/src/inertial_motion.cpp", [
-              ("#include <cmath>", "#include <cmath>\n#include <iostream>\n#include <Eigen/Eigenvalues>\n#include <iomanip>"),
+              ("#include <cmath>", "#include <cmath>\n#include <iostream>\n#include <Eigen/Eigenvalues>\n#include <iomanip>\n#include \"x500_covariance_attribution.hpp\""),
               ("    try{\n        auto params=", """    auto fail=[&](const char* stage, double value=0.) -> InertialPredictionQuery {
                   std::cerr<<"X500_CORE_DIAGNOSTIC "<<stage<<" start_ns="<<m.start<<" end_ns="<<m.end
                        <<" value="<<value<<" prior_max_cov="<<p.covariance.cwiseAbs().maxCoeff()<<'\\n';
@@ -106,7 +111,10 @@ jobs:
                """if(!valid(next))return fail("invalid_state");
                   if(!bounded(F))return fail("transition",F.cwiseAbs().maxCoeff());
                   if(!spd(Q))return fail("process_covariance",Q.cwiseAbs().maxCoeff());
+                  static thread_local x500_covariance_diagnostic::Attribution<InertialCovariance> attribution;
+                  attribution.observe(m.start, m.end, p.covariance, F, Q, cov);
                   if(!spd(cov)){
+                      attribution.report(std::cerr);
                       const bool finite=cov.allFinite();
                       const bool symmetric=finite&&cov.isApprox(cov.transpose(),1e-10);
                       const bool positive=symmetric&&Eigen::LLT<InertialCovariance>(cov).info()==Eigen::Success;
