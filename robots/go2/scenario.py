@@ -163,6 +163,7 @@ def capture(output):
     ) < 0.1:
         raise ValueError("no measured joint motion")
     report = dict(stage="capture-only", upstream=PIN, displacement_m=displacement,
+                  capture_start_stamp_ns=start,
                   samples=dict(imu=len(imu), measured_joints=len(joint), reference=len(gt)),
                   largest_gap_ms=dict(imu=imu_gap/1e6, joints=joint_gap/1e6, reference=gt_gap/1e6),
                   reference="Gazebo 3D OdometryPublisher; evaluation only",
