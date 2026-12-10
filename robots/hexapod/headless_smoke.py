@@ -16,21 +16,39 @@ COMMANDS = (
     ("stop", 2.0, 0.0, 0.0),
 )
 
+HOLDOUT_COMMANDS = (
+    ("stand", 3.0, 0.0, 0.0),
+    ("reverse", 5.0, -0.10, 0.0),
+    ("clockwise_arc", 5.0, 0.08, -0.35),
+    ("stop", 2.0, 0.0, 0.0),
+)
+ROUTES = {"nominal": COMMANDS, "holdout": HOLDOUT_COMMANDS}
+
 
 def angle_error(end, start):
     return math.atan2(math.sin(end - start), math.cos(end - start))
 
 
-def assess(phases, counts, joint_motion):
+def assess(phases, counts, joint_motion, route="nominal"):
     errors = []
     if any(counts.get(key, 0) < 30 for key in ("truth", "imu", "joints")):
         errors.append("insufficient stamped truth / IMU / joint samples")
     if joint_motion <= 0.02:
         errors.append("joint positions did not change")
-    if set(phases) != {p[0] for p in COMMANDS}:
+    if set(phases) != {p[0] for p in ROUTES[route]}:
         return errors + ["incomplete maneuver phases"]
     if not all(0.02 < pose[2] < 0.26 for pose in phases.values()):
         errors.append("implausible base height")
+    if route == "holdout":
+        start, reverse, arc = (phases[k] for k in ("stand", "reverse", "clockwise_arc"))
+        dx, dy = reverse[0] - start[0], reverse[1] - start[1]
+        if -dx * math.sin(start[3]) + dy * math.cos(start[3]) < 0.10:
+            errors.append("insufficient reverse displacement")
+        if angle_error(arc[3], reverse[3]) > -0.15:
+            errors.append("insufficient clockwise yaw")
+        if math.hypot(arc[0] - reverse[0], arc[1] - reverse[1]) < 0.10:
+            errors.append("insufficient arc translation")
+        return errors
     start, forward, turn = (phases[k] for k in ("stand", "forward", "turn"))
     dx, dy = forward[0] - start[0], forward[1] - start[1]
     # Pinned gait maps ROS +linear.x to model -Y; rotate that axis into world.
@@ -45,6 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--wall-timeout", type=float, default=210.0)
+    parser.add_argument("--route", choices=ROUTES, default="nominal")
     a = parser.parse_args()
     if (
         os.environ.get("M11_HEXAPOD_SIM") != "1"
@@ -132,7 +151,7 @@ def main():
 
             while not (sim_ns > 0 and min(counts.values()) >= 8 and cmd.get_subscription_count()):
                 loop()
-            for name, duration, v, w in COMMANDS:
+            for name, duration, v, w in ROUTES[a.route]:
                 start = sim_ns
                 next_pub = start
                 twist = Twist()
@@ -147,15 +166,18 @@ def main():
                         raise RuntimeError(f"{key} stopped during maneuver {name}")
                 phases[name] = last_pose
                 phase_bounds[name] = (start, sim_ns)
-            errors = assess(phases, counts, joint_motion)
+            errors = assess(phases, counts, joint_motion, a.route)
         if contact_transport is not None:
-            errors.extend(contact_capture.report(a.output, phase_bounds, contact_transport))
+            errors.extend(contact_capture.report(a.output, phase_bounds, contact_transport,
+                                                 motion_phase="reverse" if a.route == "holdout" else "forward"))
     except (RuntimeError, TimeoutError) as exc:
         errors.append(str(exc))
     finally:
         cmd.publish(Twist())
         a.output.joinpath("report.json").write_text(json.dumps({
             "scope": "Gazebo capture only, not odometry A/B acceptance",
+            "route": a.route,
+            "commands": ROUTES[a.route],
             "samples": counts,
             "phase_bounds_ns": phase_bounds,
             "rejected": rejected,

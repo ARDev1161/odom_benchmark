@@ -68,7 +68,7 @@ def subscribe(node, output):
     return {"seen": seen, "rejected_nonincreasing": rejected}
 
 
-def report(directory, phase_bounds, transport):
+def report(directory, phase_bounds, transport, motion_phase="forward"):
     def rows(name):
         with (directory / f"{name}.jsonl").open() as file:
             return [json.loads(line) for line in file]
@@ -92,9 +92,9 @@ def report(directory, phase_bounds, transport):
     data = {leg: {name: stats([r for r in joined if r["leg"] == leg
                              and start <= r["stamp_ns"] < end])
                   for name, (start, end) in phase_bounds.items()} for leg in LEGS}
-    errors = [f"{leg}: fewer than 20 positive floor events or <90% causal pairing during forward"
-              for leg in LEGS if data[leg].get("forward", {}).get("positive_messages", 0) < 20
-              or data[leg]["forward"]["fraction"] < .90]
+    errors = [f"{leg}: fewer than 20 positive floor events or <90% causal pairing during {motion_phase}"
+              for leg in LEGS if data[leg].get(motion_phase, {}).get("positive_messages", 0) < 20
+              or data[leg][motion_phase]["fraction"] < .90]
     result = dict(legs=data, max_age_ns=MAX_AGE_NS, transport=transport, errors=errors,
                   interpretation="native positive floor collision only; silence unknown, no force or no-slip inference",
                   truth_as_input=False, estimator_run=False)

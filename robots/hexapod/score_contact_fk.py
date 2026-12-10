@@ -68,15 +68,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("predictions", "truth", "capture_report", "report"):
         p.add_argument(name, type=Path)
+    p.add_argument("--motion-phases", nargs="+", default=["forward", "turn"])
     a = p.parse_args()
     bounds = json.loads(a.capture_report.read_text())["phase_bounds_ns"]
     with a.predictions.open() as predictions, a.truth.open() as truth:
         report = score([json.loads(line) for line in predictions], [json.loads(line) for line in truth], bounds)
-    for phase in ("forward", "turn"):
-        if report[phase]["common_valid_ticks"] < 20:
-            raise ValueError(f"{phase}: too few common valid ticks")
     a.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(json.dumps(report, allow_nan=False), flush=True)
+    for phase in a.motion_phases:
+        if report.get(phase, {}).get("common_valid_ticks", 0) < 20:
+            raise ValueError(f"{phase}: too few common valid ticks")
 
 
 if __name__ == "__main__":
