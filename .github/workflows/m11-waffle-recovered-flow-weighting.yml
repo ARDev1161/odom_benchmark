@@ -10,7 +10,11 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        route: [warehouse/serpentine]
+        include:
+          - route: calibration_arena/cross_loop
+            seed: '23'
+          - route: office/lower_loop
+            seed: '31'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -48,7 +52,7 @@ jobs:
       - name: Capture actual downward camera and complete Nav2 route
         env:
           ROUTE: ${{ matrix.route }}
-          SEED: '11'
+          SEED: ${{ matrix.seed }}
         run: |
           source /opt/ros/jazzy/setup.bash
           bash benchmark/run_flow.sh upstream/turtlebot3 flow-output "${ROUTE%/*}" "${ROUTE#*/}" "$SEED"
@@ -102,7 +106,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: waffle-recovered-flow-covariance-trial
+          name: waffle-recovered-flow-covariance-${{ strategy.job-index }}
           path: |
             result/**/*.json
             result/**/raw.csv
