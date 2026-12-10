@@ -28,7 +28,15 @@ struct Frames final : ITransformProvider {
 void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 int main(int argc,char** argv){
     try{
-        check(argc==5,"usage: replay input.csv mask backend output.jsonl");
+        check(argc==5||argc==6,"usage: replay input.csv mask backend output.jsonl [recovered variance scale]");
+        double recovered_scale=1.;
+        if(argc==6){
+            std::size_t consumed=0;
+            recovered_scale=std::stod(argv[5],&consumed);
+            check(consumed==std::string(argv[5]).size()&&std::isfinite(recovered_scale)&&
+                  recovered_scale>=1.&&recovered_scale<=100.,"invalid recovered variance scale");
+        }
+        std::size_t recovered_attempted=0,recovered_accepted=0;
         std::string mask=argv[2],backend_id=argv[3];
         check(mask=="all"||mask=="wheel"||mask=="imu"||mask=="flow"||mask=="wheel_imu"||mask=="wheel_flow"||mask=="imu_flow"||mask=="none","invalid mask");
         const bool wheel=mask=="all"||mask=="wheel"||mask=="wheel_imu"||mask=="wheel_flow";
@@ -78,15 +86,22 @@ int main(int argc,char** argv){
                 out<<"}\n";
                 continue;
             }
+            const bool recovered=kind=="flow_recovered";
+            if(recovered){check(argc==6,"recovered events require an explicit variance scale");kind="flow";}
             check(kind=="wheel"||kind=="imu"||kind=="flow","unknown event");
             if((kind=="wheel"&&!wheel)||(kind=="imu"&&!gyro)||(kind=="flow"&&!flow))continue;
+            recovered_attempted+=recovered;
             ++attempted[kind];auto h=*fusion.source(kind);Status status=Status::invalid_measurement;
             if(kind=="wheel"){
                 NumericSample s{h,t,{},++seq[kind],wheel_rate_schema,{v0,v1},{.01,0.,0.,.01}};
                 auto p=processor->process(s);
                 if(p&&p->observation)status=fusion.submit(*p->observation);
             }else if(kind=="imu")status=fusion.submit({h,t,{},++seq[kind],{v0},{4e-8}});
-            else status=fusion.submit({h,t,{},++seq[kind],{v0,v1},{.0025,0.,0.,.0025}});
+            else {
+                const double variance=.0025*(recovered?recovered_scale:1.);
+                status=fusion.submit({h,t,{},++seq[kind],{v0,v1},{variance,0.,0.,variance}});
+                if(recovered&&status==Status::ok)++recovered_accepted;
+            }
             if(status==Status::ok){++accepted[kind];observed=true;}else ++rejected[kind];
         }
         auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -103,7 +118,11 @@ int main(int argc,char** argv){
                  <<",\"imu_attempted\":"<<attempted["imu"]<<",\"imu_accepted\":"<<accepted["imu"]
                  <<",\"imu_rejected\":"<<rejected["imu"]<<",\"flow_attempted\":"<<attempted["flow"]
                  <<",\"flow_accepted\":"<<accepted["flow"]<<",\"flow_rejected\":"<<rejected["flow"]<<",\"replay_wall_ms_including_io\":"<<elapsed
-                 <<",\"peak_rss_kib\":"<<usage.ru_maxrss<<"}\n";
+                 <<",\"peak_rss_kib\":"<<usage.ru_maxrss;
+        if(argc==6)std::cout<<",\"recovered_variance_scale\":"<<recovered_scale
+                          <<",\"recovered_attempted\":"<<recovered_attempted
+                          <<",\"recovered_accepted\":"<<recovered_accepted;
+        std::cout<<"}\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
