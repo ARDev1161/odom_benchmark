@@ -34,6 +34,15 @@ def inject(text, windows):
         raise ValueError("fault window has no affected samples")
     return ''.join(out),counts
 
+def anchor_clock(meta, recording, truth):
+    window=meta.get("evaluation_window_start_ns")
+    motion=recording.get("motion_start_ns")
+    if window is not None and motion!=window:
+        raise ValueError("motion clock mismatch")
+    if motion is not None:
+        return motion,"capture_motion_start"
+    return truth[0]["stamp_ns"],"first_reference_sample"
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ("capture","replay_archive","executable","out"):
@@ -49,16 +58,14 @@ def main():
     if (digest(raw)!=meta["events_sha256"] or digest(manifest)!=meta["recording_sha256"]
             or digest(truthfile)!=rec["file_sha256"]["truth.jsonl"] or meta["robot"]!="ridgeback"):
         raise ValueError("invalid capture/event provenance")
-    first=meta["evaluation_window_start_ns"]
-    if rec["motion_start_ns"]!=first:
-        raise ValueError("motion clock mismatch")
     truth=load(truthfile)
+    first,anchor_kind=anchor_clock(meta,rec,truth)
     ns=1_000_000_000
     windows=[(first+40*ns,first+45*ns,.20),(first+65*ns,first+70*ns,-.20)]
     text,counts=inject(raw.read_text(),windows)
     a.out.mkdir(exist_ok=True,parents=True)
     biased=a.out/"fault.csv";biased.write_text(text)
-    print("RIDGEBACK_LATERAL_FAULT_WINDOWS",json.dumps(dict(windows=windows,affected_wheel_samples=counts,simulation_physics_changed=False)),flush=True)
+    print("RIDGEBACK_LATERAL_FAULT_WINDOWS",json.dumps(dict(windows=windows,anchor_ns=first,anchor_kind=anchor_kind,affected_wheel_samples=counts,simulation_physics_changed=False)),flush=True)
     variants={"wheel":"imu,wheel","lidar0":"imu,lidar2d_0_laser,wheel","lidar1":"imu,lidar2d_1_laser,wheel","both":"imu,lidar2d_0_laser,lidar2d_1_laser,wheel"}
     expected={k:meta["counts"][k] for k in meta["sources"]}
     for backend in ("mherb.ekf","mherb.ukf"):
