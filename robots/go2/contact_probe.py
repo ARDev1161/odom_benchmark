@@ -28,7 +28,10 @@ def add_sensors(root):
         node=ET.SubElement(link,"sensor",name=f"m11_contact_{leg}",type="contact")
         ET.SubElement(node,"always_on").text="true"
         ET.SubElement(node,"topic").text=f"/m11_go2_contact/{leg}"
-        ET.SubElement(ET.SubElement(node,"contact"),"collision").text=name
+        contact=ET.SubElement(node,"contact")
+        ET.SubElement(contact,"collision").text=name
+        # Gazebo Harmonic Contact::Load looks up contact/topic, not sensor/topic.
+        ET.SubElement(contact,"topic").text=f"/m11_go2_contact/{leg}"
         result[leg]={"link":link.attrib["name"],"collision":name}
     return result
 
@@ -125,6 +128,8 @@ def report(directory):
                          positive_messages_with_wrenches=sum(r["reported_floor_wrenches"]>0 for r in rows))
     report=dict(legs=result,allowed_age_ms=MAX_AGE_NS/1e6,estimator_input=False,
                 observation="positive native floor collision only; silence is unknown, not swing; reported wrench fields are not calibrated load")
+    transport=json.loads((directory/"contact_transport.json").read_text())
+    report["transport"]=transport
     (directory/"contact_report.json").write_text(json.dumps(report,indent=2)+"\n")
     print("GO2_CONTACT_CAPTURE",json.dumps(report),flush=True)
     if any(v["floor_positive"]<20 or v["alignment_fraction"]<0.90 for v in result.values()):

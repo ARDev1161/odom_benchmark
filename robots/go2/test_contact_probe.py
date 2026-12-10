@@ -22,6 +22,7 @@ class ContactTests(unittest.TestCase):
             sensor=link.find("sensor")
             self.assertEqual(sensor.findtext("contact/collision"),data["collision"])
             self.assertEqual(sensor.findtext("topic"),f"/m11_go2_contact/{leg}")
+            self.assertEqual(sensor.findtext("contact/topic"),f"/m11_go2_contact/{leg}")
             link.remove(sensor)
         self.assertEqual(ET.tostring(robot),before)
 

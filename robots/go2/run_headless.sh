@@ -37,7 +37,7 @@ if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
     contact_args+=("/m11_go2_contact/$leg@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts")
   done
 fi
-bg gazebo gz sim -s -r --headless-rendering "$output/headless.sdf"
+bg gazebo gz sim -s -r -v 3 --headless-rendering "$output/headless.sdf"
 ready=false
 for i in {1..45}; do
   if timeout 3 gz service -l | grep -Fx /world/default/create >/dev/null; then
