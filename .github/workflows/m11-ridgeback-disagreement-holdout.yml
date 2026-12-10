@@ -1,0 +1,41 @@
+name: M11 Ridgeback lateral disagreement holdout
+on:
+  push:
+    branches: [test/ridgeback-disagreement-holdout]
+    paths:
+      - benchmark/ridgeback_disagreement_holdout.py
+      - benchmark/test_ridgeback_disagreement_holdout.py
+      - .github/workflows/m11-ridgeback-disagreement-holdout.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  holdout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run focused Ridgeback tests
+        run: python3 -m unittest discover -s benchmark -p 'test_ridgeback*.py' -v
+      - name: Verify distinct successful capture and score the frozen detector
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/144365820695" | jq -e '.conclusion == "success" and .name == "capture-and-replay (ridgeback, warehouse/serpentine)" and .run_id == 46896529743'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15743421328/zip" > capture.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15743657466/zip" > replay.zip
+          echo '804a281ab9f6a36aa57bf35d6ee2b41db4476369c127064b16727423c5de9f2f  capture.zip' | sha256sum -c -
+          echo 'b6257a63aa4eeda743c2317ad50d8b91ef357b87fecdb0b008610b9da60944ff  replay.zip' | sha256sum -c -
+          mkdir -p capture replay-input
+          unzip -q capture.zip '*/recording.json' -d capture
+          unzip -q replay.zip 'events/events.json' 'events/events.csv' -d replay-input
+          python3 benchmark/ridgeback_disagreement_holdout.py capture replay-input holdout.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ridgeback-disagreement-holdout
+          path: holdout.json
+          if-no-files-found: error
