@@ -1,0 +1,17 @@
+# M11 first fresh-input comparisons (not release acceptance)
+
+Each row compares the same route/recording under the baseline and stage 1–3 core, not different simulated trajectories.
+
+| Platform | Fresh A/B source | Result known so far | Next leverage |
+|---|---|---|---|
+| Waffle Pi | 48434000161, seed-3 cross_loop | 48/48 reported cases equal. Joint flow/IMU/wheel EKF nominal error 0.03288 m RMSE over 75.10% valid support (not the entire route). Longest invalid span 3.86 s; reported invalid ticks have no fresh flow arrival. | Run the opted-in corner retry below. This offline legacy replay does not certify the ROS differential fallback. |
+| Jackal | 48433247578 | 24/24 reported cases equal. Wheel/IMU/LiDAR EKF 0.05090 m RMSE, 99.63% valid coverage. | LiDAR-only ≈1.16 m: keep independent wheel/IMU support and evaluate dropout instead of claiming LiDAR-alone accuracy. |
+| Ridgeback | 48433247578 | 56/56 reported cases equal. Wheel+IMU EKF 0.03302 m RMSE, 99.61% valid, no trajectory gap reported. A wheel/IMU/single-LiDAR UKF case had 0.04765 m and 99.80% (different masks and solver, not proof LiDAR in general degrades). | Compare paired masks by solver and add lateral-slip/dynamic scenes before changing the LiDAR profile. |
+| TRON1 | 48433247644, report 16349271578 | IMU-only 0.13007 m RMSE both, 5999/6000 valid. With dropout 1499/6000 valid, 9 s maximum valid-pose gap; recovery would require independent anchoring under the current policy. | Add independent wheel/leg velocity observations (not ground truth) and verify comeback under the same outage. |
+| Hexapod | 48433247563, fresh 48424002944 capture | 24.11271 m RMSE both with IMU-only, 1344/1344 valid. This is a large error on <1 m of forward motion, not a pass for practical position. | Use contact-aware leg kinematics or independent motion source; report startup flake separately (another capture had zero joints). |
+| X500 | diagnostics 48433048888 | Two recordings maintain full validity; longer one 24060/26466 both. After ~96.2 s from declared start with no natural IMU gap, posterior covariance crossed 1e10. | Inspect conditioning/coordinate contributions (48450541280). No numeric relaxation or additional truth/GNSS. |
+| Go2 | 48433500675 | Fresh capture authenticated; stationary window failed before replay. An earlier recording is not used as evidence for this run. | Enforce and document measured stationarity from actual IMU and joints before replay. |
+
+## Waffle optical-flow producer experiment
+
+The fresh source run matched 1,898 accepted pairs; baseline accepted 1,899 of 3,110 tested pairs. Leading rejections were texture (614) and tracking (580); the accepted-pair velocity error was 2.43/0.96 mm/s (x/y). Try a one-time retry at lower corner quality threshold and spacing only after a corner/track/coverage rejection. Keep minimum inliers, bidirectional tracking, RANSAC, spread, planarity, physical speed bounds, time gates and existing default intact. Report old accepted, newly accepted, lost, changed common pairs, and separate simulator-reference RMSE on recovered pairs. Exploratory limit 0.03 m/s per recovered axis; it is not calibrated production covariance or real-floor acceptance. Stop if common results change, recovery is insufficient, or recovered errors exceed budget. No truth is supplied to either producer. If successful, compare a fresh fused third-source replay with this candidate on held-out routes before deciding whether to adopt.
