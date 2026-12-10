@@ -1,0 +1,55 @@
+name: M11 Ridgeback lateral wheel-measurement fault
+on:
+  push:
+    branches: [test/m11-ridgeback-lateral-fault]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fault:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s benchmark -p 'test_ridgeback*.py'
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned estimator
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Replay fixed, digest-pinned lateral-wheel-bias challenge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p capture replay-input
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16344671298/zip" > capture.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16349282391/zip" > replay.zip
+          echo 'ee090522da3c468c2ed5f04c4e4ff8a6134c7b2afd3b854d2e6b27aee1eefe01  capture.zip' | sha256sum -c -
+          echo '031f9d3c21a488134f108f9de466eb58f1f8e6f27d21c924f52762423d5dd803  replay.zip' | sha256sum -c -
+          unzip -q capture.zip -d capture
+          unzip -q replay.zip -d replay-input
+          python3 benchmark/ridgeback_lateral_fault.py capture replay-input build-replay/clearpath_replay result | tee results.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ridgeback-lateral-wheel-measurement-fault
+          path: |
+            results.txt
+            result/*.summary.json
+          if-no-files-found: error
