@@ -38,6 +38,9 @@ Event parse(const std::string& line){
         require(f[5].empty()&&e.start==0,"differential lateral payload");e.v={scalar(f[4]),scalar(f[6])};
     }else if(e.id=="wheel"&&e.model=="wheel_planar_twist"){
         require(e.start==0,"wheel interval");e.v={scalar(f[4]),scalar(f[5]),scalar(f[6])};
+    }else if(e.id=="contact"&&e.model=="contact_fk_xy"){
+        require(e.start==0&&f[6].empty(),"contact FK interval/angular payload");
+        e.v={scalar(f[4]),scalar(f[5])};
     }else if(e.id=="imu"&&e.model=="gyro_z"){
         require(f[4].empty()&&f[5].empty()&&e.start==0,"gyro payload");e.v={scalar(f[6])};
     }else if((e.id=="lidar2d_0_laser"||e.id=="lidar2d_1_laser"||e.id=="lidar_base_scan")&&e.model=="lidar_twist_se2"){
@@ -55,7 +58,7 @@ Event parse(const std::string& line){
 std::vector<double> noise(const Event& e){
     // A deliberately fixed pilot profile; do not fit any route truth.
     if(e.model=="gyro_z")return {0.0001};
-    if(e.model=="floor_flow_xy")return {.0025,0.,0.,.0025};
+    if(e.model=="floor_flow_xy"||e.model=="contact_fk_xy")return {.0025,0.,0.,.0025};
     if(e.model=="wheel_twist")return {.0025,0.,0.,.01};
     if(e.model=="wheel_planar_twist")return {.0025,0.,0.,0.,.0025,0.,0.,0.,.01};
     return {.01,0.,0.,0.,.01,0.,0.,0.,.01};
@@ -85,7 +88,13 @@ int main(int argc,char** argv){
         }
         for(auto& id:enabled)require(models.count(id)>0,"mask source absent");
         BackendRegistry registry;
-        require(register_mherb_ekf(registry)==Status::ok&&register_mherb_ukf(registry)==Status::ok,"register");
+        auto planar_models=default_planar_models();
+        // Benchmark-only name for the same two-component instantaneous kinematics.
+        // The producer is foot FK, not optical flow or a wheel/gyro twist.
+        if(models.count("contact"))
+            planar_models.emplace("contact_fk_xy",planar_models.at("flow_xy"));
+        require(register_mherb_ekf(registry,{},planar_models)==Status::ok&&
+                register_mherb_ukf(registry,{},planar_models)==Status::ok,"register");
         auto backend=registry.create(backend_id);require(bool(backend),"backend");
         auto frames=std::make_shared<Frames>();
         const bool joint=models.count("flow")&&models.at("flow")=="camera_twist_se2";
@@ -109,7 +118,7 @@ int main(int argc,char** argv){
         std::vector<SourceConfig> configs;
         for(const auto& id:enabled){
             SourceConfig c{id,models.at(id),id=="flow"?"flow":"base","odom"};
-            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(id=="flow"?250000000:150000000);
+            c.freshness_timeout_ns=c.model=="lidar_twist_se2"?300000000:(id=="flow"?250000000:(id=="contact"?60000000:150000000));
             if(c.model=="lidar_twist_se2"){
                 c.report_innovation=true;
                 if(profile=="lidar_nis")c.innovation_gate_nis=11.3448667301; // chi-square(3), 99%; pilot only
@@ -139,6 +148,10 @@ int main(int argc,char** argv){
             ++ticks;valid+=fresh;physical_vy+=vy;
             out<<"{\"stamp_ns\":"<<e.t<<",\"valid\":"<<fresh<<",\"vy_observed\":"<<vy
                <<",\"trajectory_gap\":"<<est.trajectory_gap;
+            if(models.count("contact")){
+                out<<",\"vx_observed\":"<<bool(est.planar_observability&&est.planar_observability->physical_axes[3])
+                   <<",\"wz_observed\":"<<bool(est.planar_observability&&est.planar_observability->physical_axes[5]);
+            }
             if(fresh){
                 const auto p=est.odom_from_base.translation;const auto q=est.odom_from_base.rotation_xyzw;
                 out<<",\"xyz\":["<<p[0]<<','<<p[1]<<','<<p[2]<<"],\"quat_xyzw\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';
@@ -150,7 +163,7 @@ int main(int argc,char** argv){
         for(auto& id:enabled)require(seq[id]>0,"mask not exercised");
         // No lateral evidence in a differential+gyro-only mask.
         const bool lidar=enabled.count("lidar2d_0_laser")||enabled.count("lidar2d_1_laser")||enabled.count("lidar_base_scan");
-        if(!lidar&&!enabled.count("flow")&&
+        if(!lidar&&!enabled.count("flow")&&!enabled.count("contact")&&
            !(enabled.count("wheel")&&models.at("wheel")=="wheel_planar_twist"))
             require(!physical_vy&&!valid,"false lateral observation/validity");
         if(enabled.size()==1&&enabled.count("flow")&&!joint)

@@ -1,0 +1,67 @@
+name: M11 Hexapod contact FK through libodom
+on:
+  pull_request:
+    branches: [test/m11-hexapod-contact-trajectory]
+    paths:
+      - 'robots/hexapod/**'
+      - 'replay/**'
+      - '.github/workflows/m11-hexapod-contact-core.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pinned-core-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned real C++ replay and run unit tests
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream/libodom rev-parse HEAD)" = db342075f18622782e7d81c15d06bf6eef229229
+          test "$(git -C upstream/kalman rev-parse HEAD)" = 9f40c2f7bedb08e964297a00a2b9360036590896
+          git diff --exit-code 0dee0034c6dede446d806b3fc8a9286397fbf4f6 -- robots/hexapod/contact_fk.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeigen3-dev python3-numpy
+          /usr/bin/python3 -m unittest discover -s robots/hexapod -p 'test_*.py'
+          /usr/bin/python3 -m unittest discover -s benchmark -p 'test_*.py'
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Reproduce pinned sensor replay and compare results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48675600818" | jq -e '.conclusion == "success" and .head_sha == "0dee0034c6dede446d806b3fc8a9286397fbf4f6"'
+          for entry in nominal:16468418716 low_mu:16468039550; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${entry#*:}/zip" > "$RUNNER_TEMP/${entry%:*}.zip"
+          done
+          mkdir results
+          for dest in results "$RUNNER_TEMP/repeat"; do
+            mkdir -p "$dest"
+            /usr/bin/python3 robots/hexapod/contact_core.py build-replay/clearpath_replay "$RUNNER_TEMP/nominal.zip" "$RUNNER_TEMP/low_mu.zip" "$dest" > "$dest/contact-core.json"
+          done
+          cmp results/contact-core.json "$RUNNER_TEMP/repeat/contact-core.json"
+          cat results/contact-core.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hexapod-contact-core
+          path: results/
+          if-no-files-found: warn
