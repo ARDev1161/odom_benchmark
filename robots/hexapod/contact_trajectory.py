@@ -130,7 +130,7 @@ def evaluate(pred_rows, truth_rows, bounds):
             "segments": segments}
 
 
-def read_archive(path, surface):
+def read_archive(path, surface, *, score_reference=True):
     artifact, expected = ARTIFACTS[surface]
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -162,13 +162,15 @@ def read_archive(path, surface):
                 largest_diff = max(largest_diff, *(abs(a - b) for a, b in zip(source_v, reproduced_v)))
         if largest_diff > 1e-12:
             raise ValueError("FK replay differs from exact CI artifact")
-        ref = list(map(json.loads, z.read("truth.jsonl").splitlines()))
+        ref = (list(map(json.loads, z.read("truth.jsonl").splitlines()))
+               if score_reference else None)
         capture = json.loads(z.read("report.json"))
         if capture["route"] != "holdout" or capture["errors"]:
             raise ValueError("expected accepted holdout capture")
     return {"artifact_id": artifact, "zip_sha256": digest, "verified_prediction_rows": len(local),
             "max_fk_replay_abs_delta_m_s": largest_diff,
-            "phases": {p: evaluate(predictions, ref, capture["phase_bounds_ns"][p]) for p in PHASES}}
+            "phases": {p: evaluate(predictions, ref, capture["phase_bounds_ns"][p])
+                       for p in PHASES} if ref is not None else {}}
 
 
 def main():

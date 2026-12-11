@@ -81,7 +81,7 @@ def events_file(root, name, events):
 
 
 def study(path, surface, exe, out):
-    check = read_archive(path, surface)
+    check = read_archive(path, surface, score_reference=False)
     with ZipFile(path) as archive:
         pred = index(list(map(json.loads, archive.read("predictions.jsonl").splitlines())), prediction=True)
         gyro = dict(native_gyro(map(json.loads, archive.read("imu.jsonl").splitlines())))
