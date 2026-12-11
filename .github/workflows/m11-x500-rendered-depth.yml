@@ -1,0 +1,135 @@
+name: M11 X500 rendered depth transport smoke
+on:
+  push:
+    branches: [test/m11-x500-rendered-depth-smoke]
+    paths: ['.github/workflows/m11-x500-rendered-depth.yml']
+permissions:
+  contents: read
+jobs:
+  rendered-depth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: PX4/PX4-gazebo-models
+          ref: e05f4312d3f28aa621157610584a4870406cb6d3
+          path: upstream/models
+          persist-credentials: false
+      - name: Install the benchmark Jazzy and Gazebo Harmonic dependencies
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz libgl1-mesa-dri libegl-mesa0 python3-numpy
+      - name: Render and bridge the native OAK-D Lite depth stream
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export GZ_SIM_RESOURCE_PATH="$PWD/upstream/models/models"
+          export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 ROS_DOMAIN_ID=88
+          mkdir -p smoke
+          git -C upstream/models rev-parse HEAD >smoke/models.commit
+          cat >smoke/depth.sdf <<'SDF'
+          <sdf version="1.9">
+            <world name="x500_depth_smoke">
+              <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+              <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+              <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+                <render_engine>ogre2</render_engine>
+              </plugin>
+              <include>
+                <uri>model://x500_depth</uri>
+                <name>x500_depth_smoke</name>
+                <pose>0 0 1.2 0 0 0</pose>
+                <static>true</static>
+              </include>
+              <model name="near_box">
+                <pose>3 -0.8 1.5 0 0 0</pose>
+                <static>true</static><link name="link"><visual name="visual">
+                  <geometry><box><size>0.5 1 2</size></box></geometry>
+                </visual></link>
+              </model>
+              <model name="far_wall">
+                <pose>6 0 1.5 0 0 0</pose>
+                <static>true</static><link name="link"><visual name="visual">
+                  <geometry><box><size>0.5 10 6</size></box></geometry>
+                </visual></link>
+              </model>
+            </world>
+          </sdf>
+          SDF
+          gz sim -s -r --headless-rendering --seed 3 -v 3 smoke/depth.sdf >smoke/gazebo.log 2>&1 &
+          gz_pid=$!
+          bridge_pid=''
+          trap 'kill "$gz_pid" ${bridge_pid:+"$bridge_pid"} 2>/dev/null || true' EXIT
+          timeout 50 bash -c 'until gz topic -l | grep -Fxq /depth_camera; do sleep 1; done'
+          gz topic -l >smoke/gazebo-topics.txt
+          grep -Fx /camera_info smoke/gazebo-topics.txt
+          gz topic -i -t /depth_camera >smoke/depth-topic.txt
+          grep -F gz.msgs.Image smoke/depth-topic.txt
+          ros2 run ros_gz_bridge parameter_bridge \
+            '/depth_camera@sensor_msgs/msg/Image[gz.msgs.Image' \
+            '/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo' >smoke/bridge.log 2>&1 &
+          bridge_pid=$!
+          python3 - <<'PY'
+          import json
+          import time
+          from pathlib import Path
+          import numpy as np
+          import rclpy
+          from rclpy.qos import qos_profile_sensor_data
+          from sensor_msgs.msg import CameraInfo, Image
+
+          rclpy.init()
+          node = rclpy.create_node("x500_native_depth_smoke")
+          images = {}
+          intrinsics = {}
+
+          def stamp(msg):
+              return msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+
+          def on_image(msg):
+              assert (msg.width, msg.height, msg.encoding) == (640, 480, "32FC1")
+              assert msg.step >= msg.width * 4 and len(msg.data) == msg.step * msg.height
+              assert msg.header.frame_id
+              key = stamp(msg)
+              assert key > 0 and (not images or key > next(reversed(images)))
+              values = np.ndarray(
+                  (msg.height, msg.width), dtype=">f4" if msg.is_bigendian else "<f4",
+                  buffer=bytes(msg.data), strides=(msg.step, 4),
+              )
+              distances = values[np.isfinite(values) & (values > 0.2) & (values < 10)]
+              assert len(distances) >= 1000
+              q05, q95 = np.quantile(distances, (0.05, 0.95))
+              assert q95 - q05 > 1.0, "expected two distinguishable scene depths"
+              images[key] = dict(frame=msg.header.frame_id, finite_pixels=len(distances),
+                                 depth_p05_m=float(q05), depth_p95_m=float(q95))
+              if len(images) == 1:
+                  np.savez_compressed("smoke/depth-sample.npz", depth_m=values, stamp_ns=key)
+
+          def on_info(msg):
+              assert (msg.width, msg.height) == (640, 480)
+              assert msg.header.frame_id and all(np.isfinite(msg.k)) and min(msg.k[0], msg.k[4]) > 0
+              intrinsics[stamp(msg)] = dict(frame=msg.header.frame_id, K=list(msg.k))
+
+          node.create_subscription(Image, "/depth_camera", on_image, qos_profile_sensor_data)
+          node.create_subscription(CameraInfo, "/camera_info", on_info, qos_profile_sensor_data)
+          deadline = time.monotonic() + 50
+          while len(images.keys() & intrinsics.keys()) < 5 and time.monotonic() < deadline:
+              rclpy.spin_once(node, timeout_sec=0.5)
+          overlap = sorted(images.keys() & intrinsics.keys())
+          assert len(overlap) >= 5, (len(images), len(intrinsics), len(overlap))
+          assert all(images[k]["frame"] == intrinsics[k]["frame"] for k in overlap)
+          report = dict(paired_frames=len(overlap), first_paired_stamp_ns=overlap[0],
+                        last_paired_stamp_ns=overlap[-1], first_pair=images[overlap[0]],
+                        calibration=intrinsics[overlap[0]], sensor="pinned OakD-Lite depth")
+          Path("smoke/report.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report))
+          node.destroy_node()
+          rclpy.shutdown()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-native-depth-smoke
+          path: smoke/
