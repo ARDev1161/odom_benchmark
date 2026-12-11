@@ -1,0 +1,51 @@
+name: M11 Ridgeback driven-axis native contact diagnostic
+on:
+  push:
+    branches: [test/m11-ridgeback-material-slip]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [nominal, low_mu]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    env:
+      M11_RIDGEBACK_MATERIAL_SURFACE: ${{ matrix.surface }}
+      M11_RIDGEBACK_LATERAL_SIGN: '-1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Freeze projection and original detector regression tests
+        run: |
+          python3 -m unittest discover -s benchmark -p 'test_ridgeback*.py' -v
+          bash -n benchmark/run_clearpath.sh
+      - name: Install official Clearpath and Gazebo Harmonic dependencies
+        run: |
+          mkdir -p result
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-yaml ros-jazzy-gz-sim-vendor ros-jazzy-gz-plugin-vendor cmake g++
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+      - name: Build evaluator-only plugin
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cmake -S robots/clearpath/material_probe -B probe-build
+          cmake --build probe-build --parallel 2
+      - name: Capture held-out warehouse strafe with the unchanged direct-control driver
+        id: live
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          M11_RIDGEBACK_MATERIAL_PLUGIN="$PWD/probe-build/libridgeback_material_probe.so" \
+            bash benchmark/run_clearpath.sh ridgeback warehouse result/recording "" 7
+      - name: Score native manifold points without feeding the detector
+        if: ${{ always() && (steps.live.outcome == 'success' || steps.live.outcome == 'failure') }}
+        run: python3 benchmark/ridgeback_material_slip.py score result/recording result/native-material/material.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ridgeback-material-${{ matrix.surface }}
+          path: result/
