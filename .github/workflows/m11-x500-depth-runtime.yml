@@ -1,0 +1,37 @@
+name: M11 X500 depth runtime audit
+on:
+  push:
+    branches: [test/m11-x500-depth-runtime]
+    paths:
+      - '.github/workflows/m11-x500-depth-runtime.yml'
+      - 'benchmark/*x500_depth*'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-offline-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y python3-numpy
+      - name: Download the exact archived ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api 'repos/${{ github.repository }}/actions/artifacts/16527518075/zip' > exact.zip
+          echo '201a53cc30f286d671b1cfcc39e931b17d16b563a2c657c7d853574c16c668ea  exact.zip' | sha256sum -c
+      - name: Run controls and matched offline runtime replay
+        env:
+          PYTHONPATH: benchmark
+        run: |
+          python3 -m unittest discover -s benchmark -p test_x500_depth_search_cache.py
+          python3 benchmark/x500_depth_runtime_audit.py exact.zip --repeats 5 | tee runtime-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x500-depth-runtime-report
+          path: runtime-report.json
