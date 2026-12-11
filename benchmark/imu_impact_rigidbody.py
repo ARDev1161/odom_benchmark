@@ -34,7 +34,7 @@ def relative(pb, rot, vector):
     r = pb.getMatrixFromQuaternion(rot)
     return tuple(dot(r[i::3], vector) for i in range(3))
 
-def setup(pb, kind):
+def setup(pb, kind, *, floor_friction=.9, ridge_height=.012):
     pb.setGravity(0, 0, -G)
     pb.setPhysicsEngineParameter(fixedTimeStep=DT, numSolverIterations=80,
                                  deterministicOverlappingPairs=1)
@@ -45,7 +45,7 @@ def setup(pb, kind):
                                   basePosition=pos)
 
     floor = box((7, 7, .05), (0, 0, -.05))
-    pb.changeDynamics(floor, -1, lateralFriction=.9)
+    pb.changeDynamics(floor, -1, lateralFriction=floor_friction)
     hull = pb.createCollisionShape(pb.GEOM_BOX, halfExtents=(.21, .145, .055))
     wheel = pb.createCollisionShape(
         pb.GEOM_CYLINDER, radius=RADIUS, height=.043,
@@ -68,7 +68,7 @@ def setup(pb, kind):
     if kind == 'wall':
         target = box((.05, .4, .16), (.80, 0, .16))
     if kind == 'ridge':
-        target = box((.024, .4, .011), (.66, 0, .001))
+        target = box((.024, .4, .011), (.66, 0, ridge_height-.011))
     if kind in ('push', 'push_x'):
         # A free heavy slider strikes from a known side; only initial velocity is set.
         pos = (0, .85, .075) if kind == 'push' else (.85, 0, .075)
@@ -87,8 +87,10 @@ def simulate(case, phase=0):
     finally:
         engine.disconnect()
 
-def _record(pb, kind, strength, phase):
-    robot, target = setup(pb, kind)
+def _record(pb, kind, strength, phase, *, floor_friction=.9, ridge_height=.012,
+            drive_speed=.58, motor_force=1.4, turn_duration=.20,
+            wheel_phase=3, states_sink=None):
+    robot, target = setup(pb, kind, floor_friction=floor_friction, ridge_height=ridge_height)
     push = kind.startswith('push')
     stationary = push or kind == 'rest'
     imu, wheels, states = [], [], []
@@ -97,20 +99,20 @@ def _record(pb, kind, strength, phase):
     contact = []
     for tick in range(1, round(DURATION / DT)+1):
         t = tick * DT
-        speed = .58 * min(max((t-.30) / .55, 0.), 1.)
+        speed = drive_speed * min(max((t-.30) / .55, 0.), 1.)
         if kind == 'brake_step' and t >= 1.5:
             speed = 0.
         if kind == 'brake_ramp' and t >= 1.5:
             speed *= max(0., 1.-(t-1.5)/.32)
         speeds = [speed]*4
         if kind == 'turn' and t >= 1.5:
-            q = min(1., (t-1.5)/.20)
+            q = min(1., (t-1.5)/turn_duration)
             speeds = [speed*(1.-.7*q), speed*(1.+.7*q)] * 2
         for i, vx in enumerate(speeds):
             pb.setJointMotorControl2(
                 robot, i, pb.VELOCITY_CONTROL,
                 targetVelocity=0. if stationary else vx / RADIUS,
-                force=0. if stationary else 1.4)
+                force=0. if stationary else motor_force)
         if tick == 550 and push:
             pb.resetBaseVelocity(target, (0, -strength, 0) if kind == 'push'
                                  else (-strength, 0, 0))
@@ -130,14 +132,17 @@ def _record(pb, kind, strength, phase):
                         (a_world[0], a_world[1], a_world[2]+G)),
                         'gravity': relative(pb, attitude, (0., 0., -G)),
                         'clipped': False})
-        if (tick-3) % 10 == 0:
+        if (tick-wheel_phase) % 10 == 0:
             cpr = 2048
             angs = [round(s[0]*cpr/(2*math.pi))*2*math.pi/cpr
                     for s in pb.getJointStates(robot, list(range(4)))]
-            if tick > 3:
+            if last_wheel_t:
                 vx = RADIUS * sum(a-b for a,b in zip(angs,last_angs)) / (4*(t-last_wheel_t))
                 wheels.append({'t': t, 'vx': vx})
             last_angs, last_wheel_t = angs, t
+
+    if states_sink is not None:
+        states_sink.extend(states)
 
     # These values are evaluation-only, not written into sensor recording.
     onset_tick = contact[0][0] if contact else None
