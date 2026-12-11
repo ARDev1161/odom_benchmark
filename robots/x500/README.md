@@ -9,3 +9,33 @@ Pinned libodom GTSAM combined 15-state inertial backend, explicit preflight grav
 
 ### Capture integrity gate
 Long flights require reliable IMU/GNSS DDS subscriptions with deep queues, a full second of continuous IMU before releasing flight readiness, and zero IMU gaps over 50 ms after readiness. Capture writes the exact gap timestamps, duplicates and readiness stamp. New inertial replays must pass --recording to initialize using that preflight marker; do not silently discard an in-flight gap. Old recordings remain diagnostic, not accepted nominal data. Transport settings may not fix upstream Gazebo drops; gate remains fail-closed.
+
+## Depth registration runtime experiment
+
+This is an offline replay on the exact seven **stopped** OAK-D Lite Gazebo renders from
+[#137](https://github.com/ARDev1161/odom_benchmark/pull/137), not a test of flight,
+real-time tracking, fusion or hardware. Download artifact 16527518075 from
+[run 48795065964](https://github.com/ARDev1161/odom_benchmark/actions/runs/48795065964)
+without repacking the ZIP. Run from a checkout that contains commit `5649b83`:
+
+```sh
+PYTHONPATH=benchmark python3 -m unittest discover -s benchmark -p test_x500_depth_search_cache.py
+PYTHONPATH=benchmark python3 benchmark/x500_depth_runtime_audit.py exact.zip --repeats 5
+```
+
+The Linux experiment requires NumPy and a C compiler. The residual kernel keeps the
+projection, rounding, clipping and search order and leaves the mean in NumPy. The
+reference and optimized versions must produce exactly equal non-runtime output on
+the same host (including every reported confidence, cost, pose and candidate count).
+Historical comparison permits absolute 1e-7 m for scores and 1e-12 for composed poses
+across Python/NumPy versions; it requires exact status, grid selection and counts.
+The archive digest is checked before loading. The estimator consumes only depth and
+intrinsics, not the evaluator poses. The replay warms both implementations and
+alternates run order; reported times exclude compilation, capture and disk IO.
+
+Local x86-64, Python 3.12.16 / NumPy 2.3.5, three repeats: refined nominal
+730.29 → 329.81 ms/pair median (18 timings each); refined missing-slot replay
+712.81 → 339.99 ms/pair (12 timings each). The missing slot still withholds the
+update and resets the anchor. Flat-wall ambiguity still withholds lateral motion.
+This is faster offline, but remains too slow for a 30 Hz depth stream and does not
+change any production defaults.
