@@ -1,0 +1,244 @@
+name: M11 X500 rendered depth kinematic registration
+on:
+  push:
+    branches: [test/m11-x500-depth-registration]
+    paths: ['.github/workflows/m11-x500-depth-registration.yml']
+permissions:
+  contents: read
+jobs:
+  rendered-depth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [structured, planar]
+    env:
+      FIXTURE: ${{ matrix.fixture }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: PX4/PX4-gazebo-models
+          ref: e05f4312d3f28aa621157610584a4870406cb6d3
+          path: upstream/models
+          persist-credentials: false
+      - name: Install the benchmark Jazzy and Gazebo Harmonic dependencies
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz libgl1-mesa-dri libegl-mesa0 python3-numpy
+      - name: Render and bridge the native OAK-D Lite depth stream
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export GZ_SIM_RESOURCE_PATH="$PWD/upstream/models/models"
+          export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 ROS_DOMAIN_ID=88
+          mkdir -p smoke
+          git -C upstream/models rev-parse HEAD >smoke/models.commit
+          cat >smoke/depth.sdf <<'SDF'
+          <sdf version="1.9">
+            <world name="x500_depth_smoke">
+              <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+              <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+              <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+              <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+                <render_engine>ogre2</render_engine>
+              </plugin>
+              <include>
+                <uri>model://x500_depth</uri>
+                <name>x500_depth_smoke</name>
+                <pose>0 0 1.2 0 0 0</pose>
+                <static>true</static>
+              </include>
+              <model name="near_box">
+                <pose>3 -0.8 1.5 0 0 0</pose>
+                <static>true</static><link name="link"><visual name="visual">
+                  <geometry><box><size>0.5 1 2</size></box></geometry>
+                </visual></link>
+              </model>
+              <model name="far_wall">
+                <pose>6 0 1.5 0 0 0</pose>
+                <static>true</static><link name="link"><visual name="visual">
+                  <geometry><box><size>0.5 10 6</size></box></geometry>
+                </visual></link>
+              </model>
+            </world>
+          </sdf>
+          SDF
+          python3 - <<'SDF_PREP'
+          import os
+          import xml.etree.ElementTree as ET
+          tree = ET.parse("smoke/depth.sdf")
+          world = tree.find("world")
+          world.remove(world.find("include"))
+          if os.environ["FIXTURE"] == "planar":
+              world.remove(world.find("model[@name='near_box']"))
+              world.find(".//model[@name='far_wall']//size").text = "0.5 30 16"
+          model = ET.parse("upstream/models/models/x500_depth/model.sdf").find("model")
+          model.set("name", "x500_depth_smoke")
+          for uri in model.findall("include/uri"):
+              if uri.text == "x500":
+                  uri.text = "model://x500"
+          ET.SubElement(model, "pose").text = "0 0 1.2 0 0 0"
+          ET.SubElement(model, "static").text = "true"
+          plugin = ET.SubElement(model, "plugin", filename="gz-sim-pose-publisher-system",
+                                 name="gz::sim::systems::PosePublisher")
+          for k, v in {"publish_link_pose": "false", "publish_sensor_pose": "false",
+                       "publish_collision_pose": "false", "publish_visual_pose": "false",
+                       "publish_nested_model_pose": "false", "publish_model_pose": "true",
+                       "use_pose_vector_msg": "true", "update_frequency": "30",
+                       "static_publisher": "false"}.items():
+              ET.SubElement(plugin, k).text = v
+          world.append(model)
+          tree.write("smoke/depth.sdf")
+          SDF_PREP
+          gz sim -s -r --headless-rendering --seed 3 -v 3 smoke/depth.sdf >smoke/gazebo.log 2>&1 &
+          gz_pid=$!
+          bridge_pid=''
+          trap 'kill "$gz_pid" ${bridge_pid:+"$bridge_pid"} 2>/dev/null || true' EXIT
+          timeout 50 bash -c 'until gz topic -l | grep -Fxq /depth_camera; do sleep 1; done'
+          gz topic -l >smoke/gazebo-topics.txt
+          grep -Fx /camera_info smoke/gazebo-topics.txt
+          gz topic -i -t /depth_camera >smoke/depth-topic.txt
+          grep -F gz.msgs.Image smoke/depth-topic.txt
+          ros2 run ros_gz_bridge parameter_bridge \
+            '/depth_camera@sensor_msgs/msg/Image[gz.msgs.Image' \
+            '/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo' \
+            '/model/x500_depth_smoke/pose@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V' >smoke/bridge.log 2>&1 &
+          bridge_pid=$!
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+          from collections import deque
+          from pathlib import Path
+          import numpy as np
+          import rclpy
+          from rclpy.qos import qos_profile_sensor_data
+          from sensor_msgs.msg import CameraInfo, Image
+          from tf2_msgs.msg import TFMessage
+
+          def stamp(header):
+              return header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
+
+          def capture():
+              rclpy.init()
+              node = rclpy.create_node("x500_depth_registration")
+              frames, info, poses = {}, {}, deque(maxlen=100)
+              def on_image(msg):
+                  assert (msg.width, msg.height, msg.encoding) == (640, 480, "32FC1")
+                  assert msg.step >= 4 * msg.width and len(msg.data) == msg.step * msg.height
+                  assert msg.header.frame_id
+                  assert stamp(msg.header) > 0
+                  frames[stamp(msg.header)] = (msg.header.frame_id, np.ndarray(
+                      (msg.height, msg.width), dtype=">f4" if msg.is_bigendian else "<f4",
+                      buffer=bytes(msg.data), strides=(msg.step, 4),
+                  ).copy())
+                  while len(frames) > 40:
+                      frames.pop(next(iter(frames)))
+
+              def on_info(msg):
+                  assert (msg.width, msg.height) == (640, 480)
+                  assert msg.header.frame_id and all(np.isfinite(msg.k)) and min(msg.k[0], msg.k[4]) > 0
+                  info[stamp(msg.header)] = (msg.header.frame_id, np.asarray(msg.k).reshape(3, 3))
+                  while len(info) > 80:
+                      info.pop(next(iter(info)))
+
+              def on_truth(msg):
+                  for transform in msg.transforms:
+                      t = transform.transform.translation
+                      q = transform.transform.rotation
+                      poses.append((stamp(transform.header), [t.x, t.y, t.z], [q.x, q.y, q.z, q.w]))
+
+              def get_pair(after_ns):
+                  deadline = time.monotonic() + 35
+                  while time.monotonic() < deadline:
+                      rclpy.spin_once(node, timeout_sec=0.2)
+                      for k in sorted(frames.keys() & info.keys(), reverse=True):
+                          if k <= after_ns or not poses:
+                              continue
+                          nearest = min(poses, key=lambda p: abs(p[0] - k))
+                          if abs(nearest[0] - k) <= 45_000_000:
+                              assert frames[k][0] == info[k][0]
+                              return (k, frames[k][1], info[k][1]), nearest
+                  raise RuntimeError(f"no synchronized capture: depth={len(frames)} info={len(info)} evaluator_poses={len(poses)}")
+
+              node.create_subscription(Image, "/depth_camera", on_image, qos_profile_sensor_data)
+              node.create_subscription(CameraInfo, "/camera_info", on_info, qos_profile_sensor_data)
+              node.create_subscription(TFMessage, "/model/x500_depth_smoke/pose", on_truth, qos_profile_sensor_data)
+              first, first_truth = get_pair(0)
+              motion = subprocess.run(
+                  ["gz", "service", "-s", "/world/x500_depth_smoke/set_pose",
+                   "--reqtype", "gz.msgs.Pose", "--reptype", "gz.msgs.Boolean", "--timeout", "3000",
+                   "--req", 'name: "x500_depth_smoke", position: {x: 0.20, y: 0.20, z: 1.2}, orientation: {w: 1}'],
+                  text=True, capture_output=True, check=True, timeout=8,
+              )
+              assert "data: true" in motion.stdout, (motion.stdout, motion.stderr)
+              second, second_truth = get_pair(first[0] + 600_000_000)
+              node.destroy_node()
+              rclpy.shutdown()
+              np.testing.assert_allclose(first[2], second[2], rtol=0, atol=1e-10)
+              np.savez_compressed("smoke/observation.npz", first_depth_m=first[1], second_depth_m=second[1],
+                                  stamps_ns=[first[0], second[0]], K=first[2])
+              Path("smoke/evaluator-pose.json").write_text(json.dumps([first_truth, second_truth]))
+
+          def register_depth(path):
+              # Independent lookup in calibrated image coordinates. No model pose,
+              # target motion, truth, fixture label, IMU, or scene geometry inputs.
+              with np.load(path, allow_pickle=False) as obs:
+                  a, b, K = obs["first_depth_m"], obs["second_depth_m"], obs["K"]
+              fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+              v, u = np.mgrid[40:440:4, 45:595:4]
+              z = a[v, u]
+              valid = np.isfinite(z) & (z > 1) & (z < 10)
+              x, y, z = ((u[valid] - cx) * z[valid] / fx, (v[valid] - cy) * z[valid] / fy, z[valid])
+              assert len(z) >= 1000
+              candidates = np.arange(-8, 9) / 20.0
+              costs = np.full((len(candidates), len(candidates)), np.inf)
+              for i, tx in enumerate(candidates):
+                  for j, tz in enumerate(candidates):
+                      d = z - tz
+                      uu = np.rint(fx * (x - tx) / d + cx).astype(int)
+                      vv = np.rint(fy * y / d + cy).astype(int)
+                      ok = (uu >= 0) & (uu < b.shape[1]) & (vv >= 0) & (vv < b.shape[0])
+                      error = np.full(len(z), 0.30)
+                      diff = np.abs(b[vv[ok], uu[ok]] - d[ok])
+                      error[ok] = np.where(np.isfinite(diff), np.minimum(diff, 0.30), 0.30)
+                      costs[i, j] = np.mean(error)
+              i, j = np.unravel_index(np.argmin(costs), costs.shape)
+              lateral_profile = costs.min(axis=1)
+              separate = np.abs(candidates - candidates[i]) >= 0.095
+              lateral_margin = float(lateral_profile[separate].min() - costs[i, j])
+              return dict(optical_tx_m=float(candidates[i]), optical_tz_m=float(candidates[j]),
+                          min_cost_m=float(costs[i, j]), lateral_margin_m=lateral_margin,
+                          lateral_confident=lateral_margin > 0.0015, source_depth_samples=len(z))
+
+          def score_observer_only(result, path):
+              first, second = json.loads(Path(path).read_text())
+              np.testing.assert_allclose(first[2], [0, 0, 0, 1], atol=1e-5)
+              np.testing.assert_allclose(second[2], first[2], atol=1e-5)
+              dx, dy, dz = np.asarray(second[1]) - np.asarray(first[1])
+              np.testing.assert_allclose([dx, dy, dz], [0.2, 0.2, 0], atol=1e-4)
+              out = dict(result, truth_optical_tx_m=-dy, truth_optical_tz_m=dx,
+                         tx_abs_error_m=abs(result["optical_tx_m"] + dy),
+                         tz_abs_error_m=abs(result["optical_tz_m"] - dx),
+                         fixture=os.environ["FIXTURE"])
+              Path("smoke/report.json").write_text(json.dumps(out, indent=2) + "\n")
+              print(json.dumps(out))
+              assert out["tz_abs_error_m"] <= 0.051
+              if out["fixture"] == "structured":
+                  assert out["lateral_confident"] and out["tx_abs_error_m"] <= 0.051
+              else:
+                  assert not out["lateral_confident"], "a flat front wall cannot resolve lateral translation"
+
+          capture()
+          result = register_depth("smoke/observation.npz")
+          Path("smoke/depth-only-estimate.json").write_text(json.dumps(result, indent=2) + "\n")
+          score_observer_only(result, "smoke/evaluator-pose.json")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-depth-registration-${{ matrix.fixture }}
+          path: smoke/
