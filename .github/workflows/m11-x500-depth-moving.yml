@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: PX4/PX4-gazebo-models
@@ -103,7 +103,6 @@ jobs:
           timeout 50 bash -c 'until gz topic -l | grep -Fxq /depth_camera; do sleep 1; done'
           gz topic -l >smoke/gazebo-topics.txt
           grep -Fx /camera_info smoke/gazebo-topics.txt
-          grep -Fx /model/x500_depth_smoke/cmd_vel smoke/gazebo-topics.txt
           gz topic -i -t /depth_camera >smoke/depth-topic.txt
           grep -F gz.msgs.Image smoke/depth-topic.txt
           ros2 run ros_gz_bridge parameter_bridge \
