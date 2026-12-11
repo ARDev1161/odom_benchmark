@@ -6,17 +6,31 @@ import math
 import cv2
 import numpy as np
 
-def estimate(a,b,dt,height,focal,*,corner_retry=False):
-    measured,reason=_estimate_pair(a,b,dt,height,focal,.015,7,120)
+def inlier_geometry(points):
+    """Similarity-fit design metrics from final source inliers, in image-centered pixels."""
+    centroid = points.mean(axis=0)
+    centered = points - centroid
+    variance = np.linalg.eigvalsh(centered.T @ centered / len(points))
+    radial_variance = float(variance.sum())
+    return dict(
+        centered_rms_radius_px=math.sqrt(radial_variance),
+        minor_major_variance_ratio=float(max(0., variance[0]) / variance[1]) if variance[1] > 0 else None,
+        image_center_variance_inflation=float(1 + centroid @ centroid / radial_variance)
+        if radial_variance > 0 else None,
+    )
+
+
+def estimate(a,b,dt,height,focal,*,corner_retry=False,geometry=False):
+    measured,reason=_estimate_pair(a,b,dt,height,focal,.015,7,120,geometry=geometry)
     if corner_retry and measured is None and reason in {"texture","tracking","coverage"}:
         # Retry only corner support, not the geometric/residual safety gates.
-        recovered,_=_estimate_pair(a,b,dt,height,focal,.008,5,170)
+        recovered,_=_estimate_pair(a,b,dt,height,focal,.008,5,170,geometry=geometry)
         if recovered is not None:
             return dict(recovered, corner_retry=True),"ok"
     return measured,reason
 
 
-def _estimate_pair(a,b,dt,height,focal,quality_level,min_distance,max_corners):
+def _estimate_pair(a,b,dt,height,focal,quality_level,min_distance,max_corners,*,geometry=False):
     if a.shape!=b.shape or a.ndim!=2 or not .025<=dt<=.15:
         return None,"shape_or_time"
     if not (height>0 and focal>0):
@@ -52,5 +66,8 @@ def _estimate_pair(a,b,dt,height,focal,quality_level,min_distance,max_corners):
     if not np.isfinite(v).all() or np.linalg.norm(v)>1 or rms>1.2:return None,"motion"
     # Fit residual is diagnostic, not a calibrated covariance. A conservative
     # provisional isotropic sigma is used in replay, including interval error.
-    return dict(vx=float(v[0]),vy=float(v[1]),wz=yaw/dt,
-                inliers=int(keep.sum()),quality=float(keep.mean()),residual_px=rms),"ok"
+    result = dict(vx=float(v[0]),vy=float(v[1]),wz=yaw/dt,
+                  inliers=int(keep.sum()),quality=float(keep.mean()),residual_px=rms)
+    if geometry:
+        result["inlier_geometry"] = inlier_geometry(p[keep])
+    return result,"ok"
