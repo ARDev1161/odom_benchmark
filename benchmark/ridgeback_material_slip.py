@@ -86,18 +86,13 @@ def setup(xacro, urdf, sdf, world, plugin, samples, surface):
     xacro_text = xacro.read_text()
     if xacro_text.count("</robot>") != 1:
         raise ValueError("expected one generated robot root")
-    sensors = []
-    for wheel, fields in axes.items():
-        sensors.append(f'<gazebo reference={quoteattr(fields["link"])}>'
-                       f'<sensor name="{wheel}_floor_audit" type="contact"><always_on>true</always_on>'
-                       f'<contact><collision>{escape(fields["collision"])}</collision></contact></sensor></gazebo>')
     params = [f'<output>{escape(str(samples))}</output>']
     for wheel, fields in axes.items():
         for field in ("link", "collision"):
             params.append(f'<{wheel}_{field}>{escape(fields[field])}</{wheel}_{field}>')
     system = ('<gazebo><plugin name="m11::RidgebackMaterialSlip" filename=' + quoteattr(str(plugin))
               + '>' + ''.join(params) + '</plugin></gazebo>')
-    edited = xacro_text.replace("</robot>", "\n".join(sensors+[system, "</robot>"]))
+    edited = xacro_text.replace("</robot>", system + "\n</robot>")
     ET.fromstring(edited)
     root = ET.parse(world)
     floor = root.find("world/model[@name='floor']")
@@ -180,6 +175,8 @@ def main():
               args.samples.resolve(), args.surface)
         return
     path = args.recording
+    if not (path/"recording.json").is_file() or not args.samples.is_file():
+        raise SystemExit("native capture or motion metadata missing; no material-point result")
     report = json.loads((path/"recording.json").read_text())
     motion = [report["motion_start_ns"], report["motion_end_ns"]]
     if any(x is None for x in motion) or motion[1] <= motion[0]:

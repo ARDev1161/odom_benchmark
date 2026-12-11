@@ -102,7 +102,13 @@ public:
       foot.collision = ecm.EntityByComponents(components::Collision(),
           components::Name(foot.collisionName), components::ParentEntity(foot.link));
       if (foot.collision != kNullEntity)
+      {
         Link(foot.link).EnableVelocityChecks(ecm);
+        // Harmonic Physics::UpdateCollisions updates this native component
+        // when requested on a collision; no publishing Contact system needed.
+        if (!ecm.Component<components::ContactSensorData>(foot.collision))
+          ecm.CreateComponent(foot.collision, components::ContactSensorData());
+      }
     }
   }
 
