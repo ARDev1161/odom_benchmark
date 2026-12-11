@@ -43,6 +43,9 @@ def main():
     lateral_sign=int(os.environ.get("M11_RIDGEBACK_LATERAL_SIGN","1"))
     if lateral_sign not in (-1,1) or (lateral_sign==-1 and (a.robot!="ridgeback" or a.route_mode)):
         raise ValueError("lateral sign only for short Ridgeback simulation")
+    prelude=int(os.environ.get("M11_RIDGEBACK_FROZEN_PRELUDE_S", "0"))
+    if prelude not in (0,32) or prelude and (a.robot!="ridgeback" or a.route_mode):
+        raise ValueError("frozen prelude only for short Ridgeback simulation")
     namespace="j100_0000" if a.robot=="jackal" else "r100_0000"
     model=namespace+"/robot"
     rclpy.init();node=rclpy.create_node("clearpath_capture")
@@ -96,11 +99,11 @@ def main():
                 continue
             elapsed=(state["clock"]-state["start"])/NS
             cmd=TwistStamped();cmd.header.stamp.sec=state["clock"]//NS;cmd.header.stamp.nanosec=state["clock"]%NS
-            if elapsed<a.seconds-1:
+            if prelude<=elapsed<prelude+a.seconds-1:
                 if a.robot=="ridgeback":cmd.twist.linear.y=.15*lateral_sign
                 else:cmd.twist.linear.x=.2;cmd.twist.angular.z=.12
             pub.publish(cmd)
-            if elapsed>=a.seconds:end=True;break
+            if elapsed>=prelude+a.seconds:end=True;break
     finally:
         stop=TwistStamped();stop.header.stamp.sec=state["clock"]//NS;stop.header.stamp.nanosec=state["clock"]%NS;pub.publish(stop)
         topics=node.get_topic_names_and_types();node.destroy_node();rclpy.shutdown();del writer
@@ -117,6 +120,8 @@ def main():
                 "wheel_joints_changed":wheels,"discovered_topics":topics,"wall_s":time.monotonic()-started,
                 "motion_start_ns":state["start"],"motion_end_ns":state["clock"],
                 "lateral_sign":lateral_sign if a.robot=="ridgeback" and not a.route_mode else None}
+        if prelude:
+            report["command_prelude_s"]=prelude
         report["pass"]=end and len(motion)>20 and distance>.25 and wheels>=4 and bool(counts) and min(counts.values())>=5 and (a.robot!="ridgeback" or abs(dy)>.25)
         traveled=sum(math.dist(x["xyz"][:2],y["xyz"][:2]) for x,y in zip(motion,motion[1:]))
         report["travel_m"]=traveled
