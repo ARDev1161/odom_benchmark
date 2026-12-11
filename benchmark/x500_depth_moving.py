@@ -1,6 +1,7 @@
 """Native depth capture with a continuously commanded Gazebo model, not PX4 flight."""
 import json
 import math
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -66,7 +67,15 @@ def capture():
     subprocess.run(["gz", "topic", "-t", "/model/x500_depth_smoke/cmd_vel",
                     "-m", "gz.msgs.Twist", "-p", "linear: {x: 0.16, y: 0.05}, angular: {z: 0.035}"],
                    timeout=8, check=True)
-    captured = [get_pair(initial[0] + 700_000_000)]
+    clock = subprocess.run(["gz", "topic", "-t", "/clock", "-e", "-n", "1"],
+                           timeout=8, check=True, text=True, capture_output=True).stdout
+    sim = re.search(r"\bsim\s*\{([^}]+)\}", clock)
+    assert sim, clock
+    fields = {name: int(value) for name, value in re.findall(r"(sec|nsec):\s*(\d+)", sim[1])}
+    after_command_ns = fields.get("sec", 0)*1_000_000_000 + fields.get("nsec", 0)
+    assert after_command_ns > initial[0], (after_command_ns, initial[0])
+    # Start only after a fresh post-command clock observation, never after a buffered image.
+    captured = [get_pair(after_command_ns + 350_000_000)]
     for _ in range(8):
         captured.append(get_pair(captured[-1][0] + 440_000_000))
     for pair in captured:
