@@ -124,7 +124,7 @@ def xyz(d):
     return np.array([d[k] for k in "xyz"], dtype=float)
 
 
-def estimates(chains, joint_rows, imu_rows, contact_rows):
+def estimates(chains, joint_rows, imu_rows, contact_rows, *, include_support=False):
     joints = stream(joint_rows)
     if not joint_rows:
         raise ValueError("missing joint stream")
@@ -139,6 +139,8 @@ def estimates(chains, joint_rows, imu_rows, contact_rows):
         j = latest(joints, t, MAX_JOINT_AGE_NS)
         row = {"stamp_ns": t, "frame": BODY, "gyro_z_rad_s": None, "gyro_age_ns": None,
                "joint_age_ns": None, "contact_age_ns": {}, "out_of_bounds": [], "velocity_m_s": None}
+        if include_support:
+            row["support_velocity_m_s"] = {}
         if j is None:
             yield row
             continue
@@ -169,6 +171,8 @@ def estimates(chains, joint_rows, imu_rows, contact_rows):
                 v = foot_velocity(chain, measured, omega)
                 if np.isfinite(v).all() and np.linalg.norm(v) <= MAX_FOOT_SPEED_M_S:
                     candidates.append(v)
+                    if include_support:
+                        row["support_velocity_m_s"][leg] = v.tolist()
                 else:
                     row["out_of_bounds"].append(leg)
             if len(candidates) >= MIN_FEET:
@@ -180,9 +184,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("urdf", "joints", "imu", "contacts", "predictions"):
         p.add_argument(name, type=Path)
+    p.add_argument("--include-support", action="store_true", help="offline confidence study only")
     a = p.parse_args()
     chains = model_chains(ET.parse(a.urdf).getroot())
-    rows = list(estimates(chains, read(a.joints), read(a.imu), read(a.contacts)))
+    rows = list(estimates(chains, read(a.joints), read(a.imu), read(a.contacts),
+                          include_support=a.include_support))
     a.predictions.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in rows))
 
 
