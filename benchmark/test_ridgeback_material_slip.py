@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from ridgeback_material_slip import SIDE, project
+from ridgeback_material_slip import SIDE, project, audit
 
 
 class MaterialSlipTest(unittest.TestCase):
@@ -32,3 +32,14 @@ class MaterialSlipTest(unittest.TestCase):
             with self.subTest(normal=normal):
                 with self.assertRaises(ValueError):
                     project((1, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), normal, (1, 1, 0))
+
+    def test_native_converter_may_emit_a_gz_attribute_without_xml_namespace(self):
+        urdf, sdf = [], []
+        for w, side in SIDE.items():
+            link = w+"_wheel_link"
+            ode = f'<ode><mu>1</mu><mu2>0</mu2><fdir1 gz:expressed_in="base_link">1 {side} 0</fdir1></ode>'
+            urdf.append(f"<gazebo reference='{link}'><collision><surface><friction>{ode}</friction></surface></collision></gazebo>")
+            sdf.append(f"<link name='{link}'><collision name='{link}_collision'><geometry><cylinder/></geometry><surface><friction>{ode}</friction></surface></collision></link>")
+        report = audit('<robot xmlns:gz="http://gazebosim.org/schema">'+"".join(urdf)+'</robot>',
+                       "<?xml version='1.0'?><sdf><model><link name='base_link'/>"+"".join(sdf)+'</model></sdf>')
+        self.assertIn('expressed_in="base_link"', report["rear_right"]["native_ode_xml"])

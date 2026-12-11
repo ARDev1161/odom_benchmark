@@ -4,11 +4,20 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+import re
 from xml.sax.saxutils import escape, quoteattr
 import xml.etree.ElementTree as ET
 
 SIDE = {"front_left": -1, "front_right": 1, "rear_left": 1, "rear_right": -1}
 SIGN = 0.05  # descriptive m/s threshold; never a production detector
+GZ_NS = "http://gazebosim.org/schema"
+
+
+def parse_native(sdf):
+    # libsdformat print can preserve namespaced extensions without adding xmlns.
+    # Retain every raw byte on disk; this wrapper is for read-only XML audit.
+    body = re.sub(r"^\s*<\?xml[^?]*\?>", "", sdf, count=1)
+    return ET.fromstring(f'<audit xmlns:gz="{GZ_NS}">{body}</audit>').find("sdf")
 
 
 def dot(a, b):
@@ -44,7 +53,7 @@ def project(v, w, origin, point, normal, drive):
 def audit(urdf, sdf):
     """Read both expanded robot XMLs; report conversion, not proof of physics enforcement."""
     generated = ET.fromstring(urdf)
-    model = ET.fromstring(sdf).find("model")
+    model = parse_native(sdf).find("model")
     if model is None or len([e for e in model.findall("link") if "roller" in e.get("name", "").lower()]):
         raise ValueError("expected a single model without explicit roller links")
     if model.find("link[@name='base_link']") is None:
@@ -59,13 +68,15 @@ def audit(urdf, sdf):
         axis = declaration.find("fdir1")
         if (declaration.findtext("mu") is None or float(declaration.findtext("mu")) != 1.0
                 or float(declaration.findtext("mu2")) != 0.0
-                or axis.get("{http://gazebosim.org/schema}expressed_in") != "base_link"
+                or axis.get(f"{{{GZ_NS}}}expressed_in") != "base_link"
                 or [float(x) for x in axis.text.split()] != [1., side, 0.]):
             raise ValueError(f"{wheel}: upstream anisotropic approximation changed")
         collision = collisions[0]
         native = collision.find("surface/friction/ode")
+        native_axis = native.find("fdir1") if native is not None else None
         result[wheel] = {"link": link, "collision": collision.attrib["name"],
                          "declared_base_link_dir": [1, side, 0],
+                         "native_fdir_frame": native_axis.get(f"{{{GZ_NS}}}expressed_in") if native_axis is not None else None,
                          "native_ode_xml": ET.tostring(native, encoding="unicode") if native is not None else None}
     return result
 
