@@ -1,0 +1,49 @@
+name: M11 Hexapod contact trajectory diagnostic
+on:
+  pull_request:
+    branches: [test/m11-hexapod-material-slip]
+    paths:
+      - 'robots/hexapod/**'
+      - '.github/workflows/m11-hexapod-contact-trajectory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pinned-offline-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify frozen producer and run unit tests
+        run: |
+          git diff --exit-code 0dee0034c6dede446d806b3fc8a9286397fbf4f6 -- robots/hexapod/contact_fk.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-numpy
+          /usr/bin/python3 -m unittest discover -s robots/hexapod -p 'test_*.py'
+          /usr/bin/python3 -m unittest discover -s benchmark -p 'test_*.py'
+      - name: Replay exact capture ZIPs without simulator or libodom
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir results
+          for entry in nominal:16468418716 low_mu:16468039550; do
+            curl --fail --silent --show-error --location --retry 2 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts/${entry#*:}/zip" \
+              -o "${RUNNER_TEMP}/${entry%:*}.zip"
+          done
+          for output in results/contact-trajectory.json "${RUNNER_TEMP}/contact-trajectory-repeat.json"; do
+            /usr/bin/python3 robots/hexapod/contact_trajectory.py \
+              "${RUNNER_TEMP}/nominal.zip" "${RUNNER_TEMP}/low_mu.zip" > "$output"
+          done
+          cmp results/contact-trajectory.json "${RUNNER_TEMP}/contact-trajectory-repeat.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexapod-contact-trajectory
+          path: results/contact-trajectory.json
+          if-no-files-found: error
