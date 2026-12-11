@@ -89,7 +89,7 @@ def simulate(case, phase=0):
 
 def _record(pb, kind, strength, phase, *, floor_friction=.9, ridge_height=.012,
             drive_speed=.58, motor_force=1.4, turn_duration=.20,
-            wheel_phase=3, states_sink=None):
+            wheel_phase=3, states_sink=None, command_sink=None, brake_tick=None):
     robot, target = setup(pb, kind, floor_friction=floor_friction, ridge_height=ridge_height)
     push = kind.startswith('push')
     stationary = push or kind == 'rest'
@@ -97,10 +97,12 @@ def _record(pb, kind, strength, phase, *, floor_friction=.9, ridge_height=.012,
     last_angs = [0.]*4
     last_wheel_t = 0.
     contact = []
+    previous_speed = 0.
     for tick in range(1, round(DURATION / DT)+1):
         t = tick * DT
         speed = drive_speed * min(max((t-.30) / .55, 0.), 1.)
-        if kind == 'brake_step' and t >= 1.5:
+        if (kind == 'brake_step' or (kind == 'wall' and brake_tick is not None)) and (
+                tick >= (1500 if brake_tick is None else brake_tick)):
             speed = 0.
         if kind == 'brake_ramp' and t >= 1.5:
             speed *= max(0., 1.-(t-1.5)/.32)
@@ -108,6 +110,10 @@ def _record(pb, kind, strength, phase, *, floor_friction=.9, ridge_height=.012,
         if kind == 'turn' and t >= 1.5:
             q = min(1., (t-1.5)/turn_duration)
             speeds = [speed*(1.-.7*q), speed*(1.+.7*q)] * 2
+        if command_sink is not None:
+            commanded = 0. if stationary else sum(speeds) / 4
+            command_sink.append((t, previous_speed, commanded))
+            previous_speed = commanded
         for i, vx in enumerate(speeds):
             pb.setJointMotorControl2(
                 robot, i, pb.VELOCITY_CONTROL,
