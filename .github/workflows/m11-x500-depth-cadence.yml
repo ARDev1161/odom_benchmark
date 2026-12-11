@@ -26,7 +26,7 @@ jobs:
         run: |
           bash benchmark/setup_jazzy_pinned.sh
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz libgl1-mesa-dri libegl-mesa0 python3-numpy libgz-transport13-dev libgz-msgs10-dev pkg-config
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz libgl1-mesa-dri libegl-mesa0 python3-numpy ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor libprotobuf-dev libzmq3-dev uuid-dev pkg-config
       - name: Render and bridge the native OAK-D Lite depth stream
         run: |
           source /opt/ros/jazzy/setup.bash
@@ -111,8 +111,29 @@ jobs:
             '/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo' \
             '/model/x500_depth_smoke/pose@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V' >smoke/bridge.log 2>&1 &
           bridge_pid=$!
-          g++ -std=c++17 -O2 benchmark/x500_depth_cadence_probe.cc \
-            $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -o smoke/native-probe
+          mkdir -p "${RUNNER_TEMP}/x500-native"
+          cp benchmark/x500_depth_cadence_probe.cc "${RUNNER_TEMP}/x500-native/probe.cc"
+          cat >"${RUNNER_TEMP}/x500-native/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(x500_depth_probe LANGUAGES CXX)
+          find_package(gz_transport_vendor REQUIRED)
+          find_package(gz_msgs_vendor REQUIRED)
+          find_package(gz-transport QUIET)
+          find_package(gz-msgs QUIET)
+          if(TARGET gz-transport::core AND TARGET gz-msgs::core)
+            set(gz_libraries gz-transport::core gz-msgs::core)
+          else()
+            find_package(gz-transport13 REQUIRED)
+            find_package(gz-msgs10 REQUIRED)
+            set(gz_libraries gz-transport13::core gz-msgs10::core)
+          endif()
+          add_executable(native-probe probe.cc)
+          target_compile_features(native-probe PRIVATE cxx_std_17)
+          target_link_libraries(native-probe PRIVATE ${gz_libraries})
+          CMAKE
+          cmake -S "${RUNNER_TEMP}/x500-native" -B "${RUNNER_TEMP}/x500-native/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${RUNNER_TEMP}/x500-native/build" -j 2
+          cp "${RUNNER_TEMP}/x500-native/build/native-probe" smoke/native-probe
           timeout 75 smoke/native-probe >smoke/native-probe.log 2>&1 &
           probe_pid=$!
           trap 'kill "$gz_pid" "$bridge_pid" "$probe_pid" 2>/dev/null || true' EXIT
