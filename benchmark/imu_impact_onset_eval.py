@@ -28,7 +28,7 @@ CALIBRATION = {k: (*case, {}) for k, case in physics.CASES.items()}
 
 
 @contextmanager
-def sample_case(case, phase, seed=None):
+def sample_case(case, phase, seed=None, *, command_sink=None):
     import pybullet as pb
     kind, strength, params = case
     if pb.isConnected():
@@ -39,7 +39,8 @@ def sample_case(case, phase, seed=None):
         rng = random.Random(seed)
         wheel_phase = 3 if seed is None else rng.randrange(1, 10)
         recording, truth = physics._record(pb, kind, strength, phase, **params,
-                                           wheel_phase=wheel_phase, states_sink=states)
+                                           wheel_phase=wheel_phase, states_sink=states,
+                                           command_sink=command_sink)
         if seed is not None:
             bias = tuple(rng.uniform(-.07, .07) for _ in range(3))
             for row in recording['imu']:
