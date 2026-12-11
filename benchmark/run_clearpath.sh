@@ -33,6 +33,20 @@ p=sys.argv[1];root=ET.parse(p)
 ET.SubElement(root.getroot().find("world"),"plugin",filename="gz-sim-magnetometer-system",name="gz::sim::systems::Magnetometer")
 root.write(p,encoding="utf-8",xml_declaration=True)
 PY
+if [[ -n "${M11_RIDGEBACK_MATERIAL_SURFACE:-}" ]]; then
+  if [[ "$robot" != ridgeback || "$world" == outdoor_course || -n "$route" ]]; then
+    echo 'Ridgeback material audit requires a flat native short capture' >&2
+    exit 2
+  fi
+  material_dir="$(dirname "$out")/native-material"
+  mkdir -p "$material_dir"
+  xacro "$out/setup/robot.urdf.xacro" > "$material_dir/model.urdf"
+  gz sdf -p "$material_dir/model.urdf" > "$material_dir/model.sdf"
+  python3 benchmark/ridgeback_material_slip.py setup "$out/setup/robot.urdf.xacro" \
+    "$material_dir/model.urdf" "$material_dir/model.sdf" "$out/worlds/$world.sdf" \
+    "${M11_RIDGEBACK_MATERIAL_PLUGIN:?evaluator plugin}" "$material_dir/material.jsonl" "$M11_RIDGEBACK_MATERIAL_SURFACE"
+  cp "$out/worlds/$world.sdf" "$material_dir/world.sdf"
+fi
 export LIBGL_ALWAYS_SOFTWARE=1
 export LP_NUM_THREADS=2
 export ROS_DOMAIN_ID=86
