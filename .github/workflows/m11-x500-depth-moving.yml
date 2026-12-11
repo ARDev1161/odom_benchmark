@@ -1,0 +1,118 @@
+name: M11 X500 continuous kinematic depth
+on:
+  push:
+    branches: [test/m11-x500-depth-moving]
+    paths:
+      - '.github/workflows/m11-x500-depth-moving.yml'
+      - 'benchmark/x500_depth_moving.py'
+permissions:
+  contents: read
+jobs:
+  rendered-depth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: PX4/PX4-gazebo-models
+          ref: e05f4312d3f28aa621157610584a4870406cb6d3
+          path: upstream/models
+          persist-credentials: false
+      - name: Install the benchmark Jazzy and Gazebo Harmonic dependencies
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz libgl1-mesa-dri libegl-mesa0 python3-numpy
+      - name: Render and bridge the native OAK-D Lite depth stream
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export GZ_SIM_RESOURCE_PATH="$PWD/upstream/models/models"
+          export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 ROS_DOMAIN_ID=88
+          mkdir -p smoke
+          git -C upstream/models rev-parse HEAD >smoke/models.commit
+          cat >smoke/depth.sdf <<'SDF'
+          <sdf version="1.9">
+            <world name="x500_depth_smoke">
+              <gravity>0 0 0</gravity>
+              <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+              <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+              <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+              <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+                <render_engine>ogre2</render_engine>
+              </plugin>
+              <include>
+                <uri>model://x500_depth</uri>
+                <name>x500_depth_smoke</name>
+                <pose>0 0 1.2 0 0 0</pose>
+                <static>true</static>
+              </include>
+              <model name="backdrop">
+                <pose>6.35 0 1.7 0 0 0</pose>
+                <static>true</static><link name="link"><visual name="face">
+                  <geometry><box><size>0.35 30 16</size></box></geometry>
+                </visual></link>
+              </model>
+            </world>
+          </sdf>
+          SDF
+          python3 - <<'SDF_PREP'
+          import os
+          import xml.etree.ElementTree as ET
+          tree = ET.parse("smoke/depth.sdf")
+          world = tree.find("world")
+          world.remove(world.find("include"))
+          for name, pose, size in [
+              ("column", "2.9 0.96 1.4 0 0 0.30", "0.55 0.70 2.8"),
+              ("low_block", "3.65 -0.85 0.9 0 0 -0.24", "0.72 0.64 1.15"),
+              ("high_block", "4.42 -0.28 2.55 0 0 0.45", "0.62 0.93 0.8"),
+          ]:
+              solid = ET.SubElement(world, "model", {"name": name})
+              ET.SubElement(solid, "pose").text = pose
+              ET.SubElement(solid, "static").text = "true"
+              vis = ET.SubElement(ET.SubElement(solid, "link", {"name": "link"}),
+                                  "visual", {"name": "face"})
+              ET.SubElement(ET.SubElement(ET.SubElement(vis, "geometry"), "box"),
+                            "size").text = size
+          model = ET.parse("upstream/models/models/x500_depth/model.sdf").find("model")
+          model.set("name", "x500_depth_smoke")
+          for uri in model.findall("include/uri"):
+              if uri.text == "x500":
+                  uri.text = "model://x500"
+          ET.SubElement(model, "pose").text = "0 0 1.2 0 0 0"
+          ET.SubElement(model, "static").text = "false"
+          ET.SubElement(model, "plugin", filename="gz-sim-velocity-control-system",
+                        name="gz::sim::systems::VelocityControl")
+          plugin = ET.SubElement(model, "plugin", filename="gz-sim-pose-publisher-system",
+                                 name="gz::sim::systems::PosePublisher")
+          for k, v in {"publish_link_pose": "false", "publish_sensor_pose": "false",
+                       "publish_collision_pose": "false", "publish_visual_pose": "false",
+                       "publish_nested_model_pose": "false", "publish_model_pose": "true",
+                       "use_pose_vector_msg": "true", "update_frequency": "30",
+                       "static_publisher": "false"}.items():
+              ET.SubElement(plugin, k).text = v
+          world.append(model)
+          tree.write("smoke/depth.sdf")
+          SDF_PREP
+          gz sim -s -r --headless-rendering --seed 3 -v 3 smoke/depth.sdf >smoke/gazebo.log 2>&1 &
+          gz_pid=$!
+          bridge_pid=''
+          trap 'kill "$gz_pid" ${bridge_pid:+"$bridge_pid"} 2>/dev/null || true' EXIT
+          timeout 50 bash -c 'until gz topic -l | grep -Fxq /depth_camera; do sleep 1; done'
+          gz topic -l >smoke/gazebo-topics.txt
+          grep -Fx /camera_info smoke/gazebo-topics.txt
+          gz topic -i -t /depth_camera >smoke/depth-topic.txt
+          grep -F gz.msgs.Image smoke/depth-topic.txt
+          ros2 run ros_gz_bridge parameter_bridge \
+            '/depth_camera@sensor_msgs/msg/Image[gz.msgs.Image' \
+            '/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo' \
+            '/model/x500_depth_smoke/pose@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V' >smoke/bridge.log 2>&1 &
+          bridge_pid=$!
+          python3 benchmark/x500_depth_moving.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x500-depth-moving
+          path: smoke/
