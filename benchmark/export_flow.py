@@ -23,7 +23,7 @@ def gray(msg):
     if channels==1:return a.copy()
     return cv2.cvtColor(a.reshape(HEIGHT,WIDTH,3),cv2.COLOR_RGB2GRAY if msg.encoding=="rgb8" else cv2.COLOR_BGR2GRAY)
 
-def run(bag,out,*,corner_retry=False):
+def run(bag,out,*,corner_retry=False,geometry=False):
     raw=out.with_name("raw_without_flow.csv")
     extract(bag,raw)
     with raw.open() as f:rows=[(int(t),k,float(a),float(b)) for t,k,a,b in list(csv.reader(f))[1:]]
@@ -42,7 +42,7 @@ def run(bag,out,*,corner_retry=False):
         if prev is None:prev=(t,frame);continue
         t0,a=prev;prev=None
         start=time.perf_counter_ns()
-        val,reason=estimate(a,frame,(t-t0)/1e9,FLOOR_DISTANCE,focal,corner_retry=corner_retry)
+        val,reason=estimate(a,frame,(t-t0)/1e9,FLOOR_DISTANCE,focal,corner_retry=corner_retry,geometry=geometry)
         durations.append((time.perf_counter_ns()-start)/1e6)
         counts[reason]+=1
         row=dict(start_ns=t0,stamp_ns=t,reason=reason)
@@ -67,4 +67,5 @@ def run(bag,out,*,corner_retry=False):
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--bag",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
     p.add_argument("--corner-retry",action="store_true",help="experiment: retry corner support with unchanged geometry gates")
-    a=p.parse_args();run(a.bag,a.output,corner_retry=a.corner_retry)
+    p.add_argument("--inlier-geometry",action="store_true",help="append fit design metrics only to the flow JSONL")
+    a=p.parse_args();run(a.bag,a.output,corner_retry=a.corner_retry,geometry=a.inlier_geometry)
