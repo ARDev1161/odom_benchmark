@@ -40,6 +40,11 @@ if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
     contact_args+=("/m11_go2_contact/$leg@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts")
   done
 fi
+depth_args=()
+if [[ "${GO2_DEPTH_AUDIT:-0}" == 1 ]]; then
+  depth_args+=('/d455/depth_image@sensor_msgs/msg/Image[gz.msgs.Image'
+              '/d455/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo')
+fi
 bg gazebo gz sim -s -r -v 3 --headless-rendering "$output/headless.sdf"
 ready=false
 for i in {1..45}; do
@@ -54,7 +59,7 @@ bg state_publisher ros2 run robot_state_publisher robot_state_publisher "$output
 bg bridge ros2 run ros_gz_bridge parameter_bridge \
   '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
   '/imu/data@sensor_msgs/msg/Imu[gz.msgs.IMU' \
-  '/m11_go2_truth@nav_msgs/msg/Odometry[gz.msgs.Odometry' "${contact_args[@]}" \
+  '/m11_go2_truth@nav_msgs/msg/Odometry[gz.msgs.Odometry' "${contact_args[@]}" "${depth_args[@]}" \
   --ros-args -r /m11_go2_truth:=/reference/go2_truth
 timeout 50 ros2 run ros_gz_sim create -world default -name go2 -file "$model_file" -z 0.375 \
   >"$output/spawn.log" 2>&1
@@ -84,7 +89,31 @@ if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
   done
   [[ -f "$output/contact-ready" ]] || { cat "$output/contacts.log"; exit 1; }
 fi
-PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/scenario.py" "$output"
+if [[ "${GO2_DEPTH_AUDIT:-0}" == 1 ]]; then
+  rm -f "$output/"{depth-ready,depth-stop}
+  bg depth python3 "$script_dir/depth_probe.py" "$output"
+  depth_pid="${pids[-1]}"
+  for i in {1..300}; do
+    [[ -f "$output/depth-ready" ]] && break
+    kill -0 "$depth_pid" 2>/dev/null || break
+    sleep .1
+  done
+  if [[ ! -f "$output/depth-ready" ]]; then
+    timeout 5 gz topic -l | sort || true
+    cat "$output/depth.log" || true
+    exit 1
+  fi
+fi
+scenario_status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/scenario.py" "$output" || scenario_status=$?
+if [[ "${GO2_DEPTH_AUDIT:-0}" == 1 ]]; then
+  touch "$output/depth-stop"
+  depth_status=0
+  wait "$depth_pid" || depth_status=$?
+  cat "$output/depth.log"
+  if [[ "$scenario_status" == 0 && "$depth_status" != 0 ]]; then exit "$depth_status"; fi
+fi
+if [[ "$scenario_status" != 0 ]]; then exit "$scenario_status"; fi
 if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
   touch "$output/contact-stop"
   wait "$contact_pid"

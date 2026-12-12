@@ -41,15 +41,20 @@ def ground_friction(world, lower):
     return .05
 
 
+def keep_sensor(kind, name, use_depth):
+    return kind == "imu" or (use_depth and kind == "rgbd_camera" and name == "d455_rgbd_camera")
+
+
 def prepare(world_src, urdf, output):
     output.mkdir(parents=True, exist_ok=True)
     world = ET.parse(world_src)
     world_node = world.getroot().find("world[@name='default']")
     if world_node is None:
         raise ValueError("pinned world layout changed")
+    use_depth = os.environ.get("GO2_DEPTH_AUDIT", "0") == "1"
     for node in list(world_node):
         if node.tag == "actor" or (
-            node.tag == "plugin" and node.get("name", "").endswith(("::Sensors", "::NavSat"))
+            node.tag == "plugin" and node.get("name", "").endswith(("::NavSat",) if use_depth else ("::Sensors", "::NavSat"))
         ):
             world_node.remove(node)
     ET.SubElement(world_node, "plugin", {
@@ -72,14 +77,19 @@ def prepare(world_src, urdf, output):
         raise ValueError("pinned reference publisher changed")
     ET.SubElement(odom, "dimensions").text = "3"
     odom.find("odom_topic").text = "/m11_go2_truth"
+    kept = []
     for parent in robot.iter():
         for sensor in parent.findall("sensor"):
-            if sensor.get("type") != "imu":
+            if not keep_sensor(sensor.get("type"), sensor.get("name"), use_depth):
                 parent.remove(sensor)
             else:
-                # The global IMU system inserted above drives the sensor.
+                kept.append(sensor.get("name"))
+                # The global Gazebo systems drive these sensors.
                 for plugin in sensor.findall("plugin"):
                     sensor.remove(plugin)
+    if use_depth and (kept.count("d455_rgbd_camera") != 1 or
+                      world_node.find("plugin[@name='gz::sim::systems::Sensors']") is None):
+        raise ValueError("pinned D455 sensor or Gazebo rendering system missing")
     robot.write(output / "go2.urdf", encoding="unicode")
     # Avoid OS argv length limits with the expanded robot description. JSON
     # strings are YAML double-quoted scalars; the rest is normal ROS params YAML.
@@ -87,6 +97,14 @@ def prepare(world_src, urdf, output):
     (output / "champ-urdf.yaml").write_text(
         "/**:\n  ros__parameters:\n    urdf: " + json.dumps(text) + "\n"
     )
+
+
+def stream_timing(gaps):
+    timing = dict(duplicate_stamps=sum(d == 0 for d in gaps),
+                  backwards_stamps=sum(d < 0 for d in gaps),
+                  gaps_over_250ms=sum(d > 250_000_000 for d in gaps))
+    timing["passes_existing_timing_gate"] = not any(timing.values())
+    return timing
 
 
 def capture(output):
@@ -162,22 +180,31 @@ def capture(output):
             with (output / f"{name}.jsonl").open("w") as f:
                 for v in records:
                     f.write(json.dumps(v) + "\n")
+        if start is not None and os.environ.get("GO2_DEPTH_AUDIT", "0") == "1":
+            (output / "depth-window.json").write_text(json.dumps(
+                {"capture_start_stamp_ns": start}) + "\n")
         node.destroy_node()
         rclpy.shutdown()
 
+    depth_audit = os.environ.get("GO2_DEPTH_AUDIT", "0") == "1"
     def window(name):
-        selected = [r for r in streams[name] if start + 1e9 <= r["stamp_ns"] <= start + 10e9]
+        # Depth-only evidence is scoped to motion, not the render startup/warmup.
+        low, high, coverage = (2, 9, 6.4) if depth_audit else (1, 10, 7.5)
+        selected = [r for r in streams[name] if start + low*1e9 <= r["stamp_ns"] <= start + high*1e9]
         stamps = [r["stamp_ns"] for r in selected]
-        if len(stamps) < 30 or stamps[-1] - stamps[0] < 7.5e9:
+        if len(stamps) < 30 or stamps[-1] - stamps[0] < coverage*1e9:
             raise ValueError(f"{name}: insufficient timed coverage")
         gaps = [b - a for a, b in zip(stamps, stamps[1:])]
-        if min(gaps) <= 0 or max(gaps) > 0.25e9:
-            raise ValueError(f"{name}: nonmonotonic or gapped stamps")
-        return selected, max(gaps)
+        timing = stream_timing(gaps)
+        if not timing["passes_existing_timing_gate"] and (not depth_audit or name == "truth"):
+            raise ValueError(f"{name}: nonmonotonic or gapped stamps: {timing}")
+        # When recording an independent depth source, retain and flag the raw
+        # companion streams. They are not inputs or qualified FK archives.
+        return selected, max(gaps), timing
 
-    imu, imu_gap = window("imu")
-    joint, joint_gap = window("joints")
-    gt, gt_gap = window("truth")
+    imu, imu_gap, imu_timing = window("imu")
+    joint, joint_gap, joint_timing = window("joints")
+    gt, gt_gap, gt_timing = window("truth")
     if {i["frame"] for i in imu} != {"imu_link"}:
         raise ValueError("unexpected IMU optical/body frame")
     if not all(math.isfinite(x) for i in imu for x in i["accel"] + i["gyro"]):
@@ -205,6 +232,8 @@ def capture(output):
                   largest_gap_ms=dict(imu=imu_gap/1e6, joints=joint_gap/1e6, reference=gt_gap/1e6),
                   reference="Gazebo 3D OdometryPublisher; evaluation only",
                   contacts="unavailable; no fabricated leg odometry")
+    if depth_audit:
+        report["companion_timing"] = dict(imu=imu_timing, joints=joint_timing, reference=gt_timing)
     if route == "figure_s":
         report["figure_s"] = dict(min_height_m=min_height, min_up_z=min_up_z,
                                   passes_upright_check=nominal_upright)
