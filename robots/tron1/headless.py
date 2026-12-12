@@ -16,6 +16,7 @@ import numpy as np
 
 from wheel_support import SupportProbe
 from fault_support import CASES, Fault
+from passive_range import PROFILES, RATE_NS, SENSOR_NAMES, fixture_xml
 
 ROBOT_SHA = "8e44031d1e7aebb54e493f100c9d10a6963d9855"
 POLICY_SHA = "f15f78343a6ac0e908720a26b3dc4d8a5efc6843"
@@ -73,13 +74,14 @@ def verify_checkout(path, expected):
         raise ValueError(f"dirty upstream checkout at {path}")
 
 
-def capture(robot, policy, out, wheel_support_eval=False, fault_case=None):
+def capture(robot, policy, out, wheel_support_eval=False, fault_case=None, range_profile=None):
     verify_checkout(robot, ROBOT_SHA)
     verify_checkout(policy, POLICY_SHA)
     xml = robot / "pointfoot" / ROBOT_TYPE / "xml/robot.xml"
     controller_dir = policy / "controllers"
     model_root = controller_dir / "model"
-    model = mujoco.MjModel.from_xml_path(str(xml.resolve()))
+    model = (mujoco.MjModel.from_xml_path(str(xml.resolve())) if range_profile is None
+             else mujoco.MjModel.from_xml_string(fixture_xml(xml, range_profile)))
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     robot_io = LocalTransport()
@@ -115,7 +117,8 @@ def capture(robot, policy, out, wheel_support_eval=False, fault_case=None):
     fault = Fault(fault_case, model, model.geom('floor').id, *(g.id for g in wheels)) if fault_case else None
     support_log = ((out / "wheel_support_eval.jsonl").open("w") if probe else nullcontext())
 
-    with (out / "sensors.jsonl").open("w") as sensor_log, (out / "truth.jsonl").open("w") as truth_log, support_log as evaluation:
+    range_log = ((out / "range_observations.jsonl").open("w") if range_profile else nullcontext())
+    with range_log as ranging, (out / "sensors.jsonl").open("w") as sensor_log, (out / "truth.jsonl").open("w") as truth_log, support_log as evaluation:
         for i in range(12 * controller.loop_frequency):
             t = i * output_period
             if fault is not None:
@@ -146,6 +149,9 @@ def capture(robot, policy, out, wheel_support_eval=False, fault_case=None):
             truth_quat = base.xquat.tolist()
             yaw = math.atan2(base.xmat[3], base.xmat[0])
             append = lambda f, x: f.write(json.dumps(x, allow_nan=False) + "\n")
+            if ranging is not None and stamp % RATE_NS == PROFILES[range_profile][2]:
+                append(ranging, dict(stamp_ns=stamp, imu_quat_wxyz=imu_quat,
+                                     range_m=[float(data.sensor(name).data[0]) for name in SENSOR_NAMES]))
             append(sensor_log, dict(stamp_ns=stamp, q=q, dq=dq, gyro=gyro, accel=accel))
             append(truth_log, dict(stamp_ns=stamp, position=pose, quat_wxyz=truth_quat))
             if probe is not None:
@@ -185,6 +191,8 @@ def capture(robot, policy, out, wheel_support_eval=False, fault_case=None):
     )
     if probe is not None:
         summary["wheel_geometry"] = probe.geometry
+    if range_profile is not None:
+        summary["range_fixture"] = range_profile
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
@@ -196,10 +204,12 @@ def main():
     parser.add_argument("--wheel-support-eval", action="store_true",
                         help="record a separate simulator-only wheel support evaluator stream")
     parser.add_argument('--fault-eval', choices=CASES, help='simulation-only perturbation; separate evaluator required')
+    parser.add_argument("--range-profile", choices=PROFILES, help="opt in to the simulation-only ranging fixture")
     args = parser.parse_args()
     if args.fault_eval and not args.wheel_support_eval:
         parser.error('--fault-eval requires --wheel-support-eval')
-    capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval, fault_case=args.fault_eval)
+    capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval, fault_case=args.fault_eval,
+            range_profile=args.range_profile)
 
 
 if __name__ == "__main__":
