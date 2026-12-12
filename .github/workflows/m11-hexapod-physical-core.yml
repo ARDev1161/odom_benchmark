@@ -1,0 +1,66 @@
+name: M11 Hexapod physical support core replay
+on:
+  pull_request:
+    branches: [test/m11-hexapod-physical-support]
+    paths:
+      - 'robots/hexapod/**'
+      - 'replay/**'
+      - '.github/workflows/m11-hexapod-physical-core.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired-pinned-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/libodom
+          ref: db342075f18622782e7d81c15d06bf6eef229229
+          path: upstream/libodom
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: mherb/kalman
+          ref: 9f40c2f7bedb08e964297a00a2b9360036590896
+          path: upstream/kalman
+          persist-credentials: false
+      - name: Build pinned replay and run test suites
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream/libodom rev-parse HEAD)" = db342075f18622782e7d81c15d06bf6eef229229
+          test "$(git -C upstream/kalman rev-parse HEAD)" = 9f40c2f7bedb08e964297a00a2b9360036590896
+          git diff --exit-code 70e328065ce9832467e47975aa64934cb65be3db -- robots/hexapod/contact_fk.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeigen3-dev python3-numpy
+          /usr/bin/python3 -m unittest discover -s robots/hexapod -p 'test_*.py'
+          /usr/bin/python3 -m unittest discover -s benchmark -p 'test_*.py'
+          cmake -S replay -B build-replay -DCMAKE_BUILD_TYPE=Release -DLIBODOM_SOURCE="$PWD/upstream/libodom" -DLIBODOM_KALMAN_INCLUDE_DIR="$PWD/upstream/kalman/include" -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build-replay --target clearpath_replay -j2
+      - name: Replay exact archived physical pair twice
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48914785320" | jq -e '.conclusion == "success" and .head_sha == "70e328065ce9832467e47975aa64934cb65be3db"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16589203531/zip" > "$RUNNER_TEMP/control.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16590870015/zip" > "$RUNNER_TEMP/pulse.zip"
+          for dest in results "$RUNNER_TEMP/repeat"; do
+            mkdir -p "$dest"
+            /usr/bin/python3 robots/hexapod/physical_core.py build-replay/clearpath_replay "$RUNNER_TEMP/control.zip" "$RUNNER_TEMP/pulse.zip" "$dest" > "$dest/physical-core.json"
+          done
+          for file in physical-core.json {control,pulse}/{events.csv,mherb_ekf.jsonl,mherb_ukf.jsonl}; do
+            cmp "results/$file" "$RUNNER_TEMP/repeat/$file"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hexapod-physical-support-core
+          path: results/
+          if-no-files-found: warn

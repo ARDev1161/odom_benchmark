@@ -151,6 +151,15 @@ int main(int argc,char** argv){
             if(models.count("contact")){
                 out<<",\"vx_observed\":"<<bool(est.planar_observability&&est.planar_observability->physical_axes[3])
                    <<",\"wz_observed\":"<<bool(est.planar_observability&&est.planar_observability->physical_axes[5]);
+                out<<",\"estimate_age_ns\":";
+                if(initial && est.stamp && est.stamp<=e.t) out<<(e.t-est.stamp); else out<<"null";
+                const auto cov_diag = [&](const char* name, const auto& cov) {
+                    out<<",\""<<name<<"\":";
+                    if(cov) out<<'['<<(*cov)[0]<<','<<(*cov)[7]<<','<<(*cov)[35]<<']';
+                    else out<<"null";
+                };
+                cov_diag("pose_cov_planar_diag", est.pose_covariance);
+                cov_diag("twist_cov_planar_diag", est.twist_covariance);
             }
             if(fresh){
                 const auto p=est.odom_from_base.translation;const auto q=est.odom_from_base.rotation_xyzw;
