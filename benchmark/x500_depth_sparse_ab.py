@@ -61,16 +61,16 @@ def profile(call, repeats):
     return results[0], walls, cpus
 
 
-def run_paired(stamps, depths, K, estimate, repeats):
+def run_paired(stamps, depths, K, estimate, repeats, *, strides=STRIDES):
     # Deliberately identical predeclared attempts: adjacent usable frames, no
     # crossing missing/insufficient depth. The temporal leg below still honors
     # each arm's reject/reanchor behavior, using the measured result cache.
     valid = list(map(valid_depth, depths))
     pairs = [(i-1, i) for i in range(1, len(stamps)) if valid[i-1] and valid[i]]
-    timings = {s: {"wall": [], "cpu": []} for s in STRIDES}
+    timings = {s: {"wall": [], "cpu": []} for s in strides}
     cache = {}
     for i, (a, b) in enumerate(pairs):
-        order = STRIDES[i % len(STRIDES):] + STRIDES[:i % len(STRIDES)]
+        order = strides[i % len(strides):] + strides[:i % len(strides)]
         for stride in order:
             r, wall, cpu = profile(lambda: register_depth(
                 depths[a], depths[b], K, sample_stride=stride), repeats)
@@ -80,7 +80,7 @@ def run_paired(stamps, depths, K, estimate, repeats):
     # Successor views are indexed by data address, not by image equality.
     slots = {image.ctypes.data: i for i, image in enumerate(depths)}
     arms = {}
-    for stride in STRIDES:
+    for stride in strides:
         def lookup(a, b, k, *, refine):
             assert k is K and refine
             return cache[stride, slots[a.ctypes.data], slots[b.ctypes.data]]
