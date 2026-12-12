@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <optional>
 #include <iomanip>
@@ -16,6 +17,7 @@
 #include <gz/sim/Model.hh>
 #include <gz/sim/System.hh>
 #include <gz/sim/components/Collision.hh>
+#include <gz/sim/components/Inertial.hh>
 #include <gz/sim/components/ContactSensorData.hh>
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/Name.hh>
@@ -39,6 +41,10 @@ class HexapodMaterialSlip : public System, public ISystemConfigure, public ISyst
                             {"leg_r2", {}, {}}, {"leg_r3", {}, {}}}};
   Entity model{kNullEntity}, floor{kNullEntity};
   std::ofstream stream;
+  std::string scheduleFile;
+  bool enablePulse{false};
+  int64_t pulseStart{0}, pulseEnd{0};
+  double forceN{0};
 
   template <class Components, class Vector>
   static void WriteXYZ(std::ostream &out, const Vector &v)
@@ -70,16 +76,49 @@ public:
       foot.linkName = _sdf->Get<std::string>(std::string(foot.label) + "_link");
       foot.collisionName = _sdf->Get<std::string>(std::string(foot.label) + "_collision");
     }
+    if (_sdf->HasElement("pulse_schedule"))
+    {
+      scheduleFile = _sdf->Get<std::string>("pulse_schedule");
+      enablePulse = _sdf->Get<bool>("enable_pulse");
+    }
     stream.open(_sdf->Get<std::string>("output"));
     stream << std::setprecision(17);
     if (!stream)
       gzerr << "HexapodMaterialSlip could not open its evaluator-only output\n";
   }
 
-  void PreUpdate(const UpdateInfo &, EntityComponentManager &ecm) override
+  void PreUpdate(const UpdateInfo &info, EntityComponentManager &ecm) override
   {
     if (!stream)
       return;
+    forceN = 0;
+    if (!info.paused && !scheduleFile.empty())
+    {
+      if (!pulseStart)
+      {
+        std::ifstream schedule(scheduleFile);
+        if (!(schedule >> pulseStart >> pulseEnd) || pulseEnd - pulseStart != 100000000)
+          pulseStart = pulseEnd = 0;
+      }
+      const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
+      // Force only, applied at each simulated link center of mass. No state reset.
+      if (enablePulse && pulseStart > 0 && stamp >= pulseStart && stamp < pulseEnd)
+      {
+        for (const auto entity : Model(model).Links(ecm))
+        {
+          const auto *inertial = ecm.Component<components::Inertial>(entity);
+          if (!inertial)
+            continue;
+          const auto mass = inertial->Data().MassMatrix().Mass();
+          if (!std::isfinite(mass) || mass <= 0)
+            continue;
+          const gz::math::Vector3d force(0, 0, 20.0 * mass);
+          Link(entity).AddWorldWrench(ecm, force, gz::math::Vector3d::Zero,
+                                      inertial->Data().Pose().Pos());
+          forceN += force.Z();
+        }
+      }
+    }
     if (floor == kNullEntity)
     {
       const auto world = ecm.ParentEntity(model);
@@ -141,6 +180,15 @@ public:
       stream << "{\"tick\":" << info.iterations << ",\"stamp_ns\":" << ns
              << ",\"dt_ns\":" << dt << ",\"leg\":\"" << foot.label
              << "\",\"state\":\"" << state << "\"";
+      if (!scheduleFile.empty())
+      {
+        // The unchanged pinned foot collision is a 13 mm sphere at link origin.
+        stream << ",\"force_n\":" << forceN << ",\"clearance_m\":";
+        if (p && std::isfinite(p->Pos().Z()))
+          stream << p->Pos().Z() - 0.013;
+        else
+          stream << "null";
+      }
       if (twist && !floorPairs.empty())
       {
         stream << ",\"origin\":";

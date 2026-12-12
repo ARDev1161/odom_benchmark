@@ -153,6 +153,12 @@ def main():
                 loop()
             for name, duration, v, w in ROUTES[a.route]:
                 start = sim_ns
+                if name == "stand" and os.environ.get("M11_HEXAPOD_PHYSICAL_PULSE") == "1":
+                    from physical_unloading import scheduled_window
+                    first, stop = scheduled_window(start)
+                    pending = a.output / "pulse_schedule.tmp"
+                    pending.write_text(f"{first} {stop}\n")
+                    pending.replace(a.output / "pulse_schedule.txt")
                 next_pub = start
                 twist = Twist()
                 twist.linear.x, twist.angular.z = v, w
