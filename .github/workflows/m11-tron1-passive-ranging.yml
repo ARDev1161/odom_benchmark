@@ -1,0 +1,68 @@
+name: M11 TRON1 passive plane ranging
+on:
+  push:
+    branches: [test/m11-tron1-passive-ranging]
+  pull_request:
+    branches: [test/m11-tron1-raw-imu-support]
+    paths:
+      - .github/workflows/m11-tron1-passive-ranging.yml
+      - robots/tron1/passive_range.py
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [square, oblique]
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-robot-description
+          ref: 8e44031d1e7aebb54e493f100c9d10a6963d9855
+          path: upstream/tron1-model
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: limxdynamics/tron1-rl-deploy-python
+          ref: f15f78343a6ac0e908720a26b3dc4d8a5efc6843
+          path: upstream/tron1-policy
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mujoco==3.3.7' 'onnxruntime==1.23.2' 'numpy==2.3.5' 'scipy==1.17.0' 'PyYAML==6.0.3'
+      - working-directory: robots/tron1
+        run: python -B -m unittest test_passive_range test_raw_imu_readmission test_fault_support test_imu_delta test_wheel_kinematics test_wheel_support
+      - name: Capture opt-in native rays and verify dynamics against stock
+        run: |
+          for case in nominal slip; do
+            fault=()
+            if [[ "$case" == slip ]]; then fault=(--fault-eval both_low_traction); fi
+            for mode in stock range; do
+              fixture=()
+              if [[ "$mode" == range ]]; then fixture=(--range-profile "$PROFILE"); fi
+              python -B robots/tron1/headless.py upstream/tron1-model upstream/tron1-policy "$case-$mode" --wheel-support-eval "${fault[@]}" "${fixture[@]}"
+            done
+            for stream in sensors truth wheel_support_eval; do
+              cmp "$case-stock/$stream.jsonl" "$case-range/$stream.jsonl"
+            done
+            python -B robots/tron1/wheel_kinematics.py upstream/tron1-model "$case-range"
+            python -B robots/tron1/passive_range.py "$case-range" "$PROFILE"
+            test "$(wc -l < "$case-range/range_observations.jsonl")" -eq 1200
+          done
+          python -B robots/tron1/test_headless.py nominal-stock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tron1-passive-ranging-${{ matrix.profile }}
+          path: |
+            nominal-range/
+            slip-range/
+          if-no-files-found: error
