@@ -29,6 +29,36 @@ def command(t, route):
     return .15, yaw
 
 
+def holdout_command(t):
+    """Fixed holdout stimulus (body x, y, yaw rate) in sim time."""
+    if 2 <= t < 3.75:
+        return .09, .11, 0.
+    if 3.75 <= t < 5.25:
+        return .09, 0., .26
+    if 5.25 <= t < 7:
+        return .09, -.11, 0.
+    if 7 <= t < 9:
+        return .09, 0., -.26
+    return 0., 0., 0.
+
+
+def add_holdout_geometry(world):
+    # Static rendered surfaces only: add no collisions or force to the gait.
+    for index, (pose, size) in enumerate((
+        ("2.20 .05 .45 0 0 .30", ".45 .55 .90"),
+        ("1.68 -.82 .30 0 0 -.55", ".35 .38 .60"),
+        ("1.95 .76 .55 0 0 .85", ".35 .55 1.10"),
+        ("3.05 -.42 .70 0 0 -.20", ".38 .56 1.40"),
+    )):
+        model = ET.SubElement(world, "model", name=f"m11_depth_holdout_{index}")
+        ET.SubElement(model, "static").text = "true"
+        ET.SubElement(model, "pose").text = pose
+        link = ET.SubElement(model, "link", name="geometry")
+        visual = ET.SubElement(link, "visual", name="surface")
+        box = ET.SubElement(ET.SubElement(visual, "geometry"), "box")
+        ET.SubElement(box, "size").text = size
+
+
 def ground_friction(world, lower):
     if not lower:
         return None
@@ -64,6 +94,10 @@ def prepare(world_src, urdf, output):
     surface = os.environ.get("GO2_SURFACE", "nominal")
     if surface not in ("nominal", "low_mu") or (surface == "low_mu" and route != "figure_s"):
         raise ValueError("invalid turn challenge surface")
+    if route == "depth_holdout":
+        if not use_depth:
+            raise ValueError("depth holdout requires rendered D455")
+        add_holdout_geometry(world_node)
     coefficient = ground_friction(world_node, surface == "low_mu")
     world.write(output / "headless.sdf", encoding="unicode")
     if route == "figure_s":
@@ -160,14 +194,18 @@ def capture(output):
         deadline = now + 180
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.02)
-            ready = clock > 0 and all(len(v) >= 10 for v in streams.values())
+            ready = clock > 0 and (route == "depth_holdout" or
+                                   all(len(v) >= 10 for v in streams.values()))
             if start is None and ready and pub.get_subscription_count() == 1:
                 start = clock
             if start is None:
                 continue
             t = (clock - start) / 1e9
             msg = Twist()
-            msg.linear.x, msg.angular.z = command(t, route)
+            if route == "depth_holdout":
+                msg.linear.x, msg.linear.y, msg.angular.z = holdout_command(t)
+            else:
+                msg.linear.x, msg.angular.z = command(t, route)
             pub.publish(msg)
             if t >= 10:
                 break
@@ -187,6 +225,11 @@ def capture(output):
         rclpy.shutdown()
 
     depth_audit = os.environ.get("GO2_DEPTH_AUDIT", "0") == "1"
+    if route == "depth_holdout":
+        # Recorder retains unmodified companion clocks, but the independent
+        # depth/GT evaluator alone decides eligibility for this route.
+        return
+
     def window(name):
         # Depth-only evidence is scoped to motion, not the render startup/warmup.
         low, high, coverage = (2, 9, 6.4) if depth_audit else (1, 10, 7.5)
