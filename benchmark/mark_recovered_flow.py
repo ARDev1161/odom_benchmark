@@ -15,7 +15,7 @@ def rows(path):
         yield from source
 
 
-def mark(baseline, candidate, diagnostic, output):
+def mark(baseline, candidate, diagnostic, output, *, allow_empty=False):
     recovered = set()
     for line in diagnostic.read_text().splitlines():
         datum = json.loads(line)
@@ -36,7 +36,7 @@ def mark(baseline, candidate, diagnostic, output):
         else:
             tagged.append(row)
             retained.append(row)
-    if not seen or seen != recovered or retained != original:
+    if (not seen and not allow_empty) or seen != recovered or retained != original:
         raise ValueError("retry replay is not the untouched baseline plus the marked recovered events")
     with output.open("w", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
