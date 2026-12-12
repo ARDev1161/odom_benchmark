@@ -41,15 +41,20 @@ def ground_friction(world, lower):
     return .05
 
 
+def keep_sensor(kind, name, use_depth):
+    return kind == "imu" or (use_depth and kind == "rgbd_camera" and name == "d455_rgbd_camera")
+
+
 def prepare(world_src, urdf, output):
     output.mkdir(parents=True, exist_ok=True)
     world = ET.parse(world_src)
     world_node = world.getroot().find("world[@name='default']")
     if world_node is None:
         raise ValueError("pinned world layout changed")
+    use_depth = os.environ.get("GO2_DEPTH_AUDIT", "0") == "1"
     for node in list(world_node):
         if node.tag == "actor" or (
-            node.tag == "plugin" and node.get("name", "").endswith(("::Sensors", "::NavSat"))
+            node.tag == "plugin" and node.get("name", "").endswith(("::NavSat",) if use_depth else ("::Sensors", "::NavSat"))
         ):
             world_node.remove(node)
     ET.SubElement(world_node, "plugin", {
@@ -72,14 +77,19 @@ def prepare(world_src, urdf, output):
         raise ValueError("pinned reference publisher changed")
     ET.SubElement(odom, "dimensions").text = "3"
     odom.find("odom_topic").text = "/m11_go2_truth"
+    kept = []
     for parent in robot.iter():
         for sensor in parent.findall("sensor"):
-            if sensor.get("type") != "imu":
+            if not keep_sensor(sensor.get("type"), sensor.get("name"), use_depth):
                 parent.remove(sensor)
             else:
-                # The global IMU system inserted above drives the sensor.
+                kept.append(sensor.get("name"))
+                # The global Gazebo systems drive these sensors.
                 for plugin in sensor.findall("plugin"):
                     sensor.remove(plugin)
+    if use_depth and (kept.count("d455_rgbd_camera") != 1 or
+                      world_node.find("plugin[@name='gz::sim::systems::Sensors']") is None):
+        raise ValueError("pinned D455 sensor or Gazebo rendering system missing")
     robot.write(output / "go2.urdf", encoding="unicode")
     # Avoid OS argv length limits with the expanded robot description. JSON
     # strings are YAML double-quoted scalars; the rest is normal ROS params YAML.
