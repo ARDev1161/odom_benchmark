@@ -27,14 +27,20 @@ def _kernel():
     return fn
 
 
-def register_depth(a, b, K, *, refine=True):
+def register_depth(a, b, K, *, refine=True, sample_stride=4):
     # Depth pixels and intrinsics only; no commanded poses or evaluator data.
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
-    v, u = np.mgrid[40:440:4, 95:545:4]
+    if type(sample_stride) is not int or sample_stride not in (4, 8, 16):
+        raise ValueError("sample stride must be 4, 8 or 16 pixels")
+    v, u = np.mgrid[40:440:sample_stride, 95:545:sample_stride]
     z = a[v, u]
     valid = np.isfinite(z) & (z > 1) & (z < 10)
+    # Preserve the existing support fraction; periodic invalid pixels can
+    # alias with the sparse phase even when the original input passed admission.
+    if sample_stride != 4 and np.count_nonzero(valid)*11300 < 1000*z.size:
+        return register_depth(a, b, K, refine=refine)
     x, y, z = ((u[valid] - cx) * z[valid] / fx, (v[valid] - cy) * z[valid] / fy, z[valid])
-    assert len(z) >= 1000
+    assert sample_stride != 4 or len(z) >= 1000
     costs, trig, shifted_x, shifted_z = {}, {}, {}, {}
     # Keep arithmetic order and rounding intact. Reuse only identical operands.
     width, height = b.shape[1], b.shape[0]
