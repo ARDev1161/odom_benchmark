@@ -1,11 +1,19 @@
 import unittest
 
 import numpy as np
-from scipy.spatial.transform import Rotation
+try:
+    import scipy  # Detect a missing optional dependency, not a broken installation.
+except ModuleNotFoundError as exc:
+    if exc.name != "scipy":
+        raise
+    scipy = None
 
-from depth_registration import paired_fit, unproject
+if scipy is not None:
+    from scipy.spatial.transform import Rotation
+    from depth_registration import paired_fit, unproject
 
 
+@unittest.skipIf(scipy is None, "SciPy is required for the optional D455 replay")
 class RegistrationTest(unittest.TestCase):
     def test_stride_and_optical_axes(self):
         p, _ = unproject(np.full((5, 5), 2.), np.diag([80., 80., 1.]), 4)

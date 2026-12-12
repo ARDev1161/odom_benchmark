@@ -3,7 +3,8 @@
 Capture: #151 exact head `65568e67880e80748f9770bd506687ebb4bdd84a`, workflow
 48915437333 artifact 16589309283, SHA-256
 `dbec49585dffced2176278bbcf600ca7507d95c2a81eec349099e8fff394a3c9`.
-Verify ZIP CRC and run:
+Replay requires NumPy and SciPy. The four new tests skip when SciPy is absent
+so existing NumPy-only Go2 suites still run their 27 tests. Verify ZIP CRC and run:
 
 ```sh
 unzip -t capture.zip
