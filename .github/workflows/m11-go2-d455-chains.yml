@@ -1,0 +1,46 @@
+name: M11 Go2 D455 gap-aware pose chains
+on:
+  push:
+    branches: [test/m11-go2-d455-chains]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact numerical dependencies
+        run: python -m pip install numpy==2.3.5 scipy==1.18.1
+      - name: Test Go2 benchmark and chain breaks
+        run: python -m unittest discover -s robots/go2
+      - name: Verify and replay the two captured depth archives
+        run: |
+          mkdir -p result
+          curl -fLsS --retry 3 --max-time 90 https://nightly.link/ARDev1161/odom_benchmark/actions/artifacts/16589309283.zip -o walk.zip
+          curl -fLsS --retry 3 --max-time 90 https://nightly.link/ARDev1161/odom_benchmark/actions/artifacts/16606380448.zip -o holdout.zip
+          sha256sum -c <<'SUMS'
+          dbec49585dffced2176278bbcf600ca7507d95c2a81eec349099e8fff394a3c9  walk.zip
+          20f80a32b311d38f2997deb176198698fb65951a4fef8eeb6ee63784e6e9d3d0  holdout.zip
+          SUMS
+          for mode in walk holdout; do
+            python robots/go2/depth_chains.py "$mode" "$mode.zip" >"result/$mode.json"
+            python robots/go2/depth_chains.py "$mode" "$mode.zip" >/tmp/go2-chains.json
+            cmp "result/$mode.json" /tmp/go2-chains.json
+          done
+          git rev-parse HEAD >result/commit.txt
+          (cd result && sha256sum *.json commit.txt >SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go2-d455-trajectory-chains
+          path: result
+          if-no-files-found: error
