@@ -24,3 +24,16 @@ measurement source**, not a body-translation estimate, a remedy for slip, or
 a validation of actual Go2 hardware. Next measure geometry-constrained
 relative motion on these archives and an independent turn/slip fixture;
 score against simulator truth only after generating estimates.
+
+## Companion clocks
+
+The first CI walk with rendering established depth recorder readiness but was
+rejected by the existing strict joint-clock check. The digest-pinned raw run
+had two repeated joint timestamps carrying different payloads and a 312 ms
+joint gap in warmup, alongside corresponding IMU/reference arrival gaps.
+The depth audit now scores the declared motion interval and explicitly flags
+unchanged raw companion IMU/joint timestamp health, without considering these
+streams FK-ready; reference timing and motion requirements stay strict. All
+ordinary non-depth runs keep their original checks. The depth sensor is never
+made dependent on leg/IMU validity; treat any captured raw companion timing
+violations as blockers for subsequent fusion or comparison using those inputs.

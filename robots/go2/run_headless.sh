@@ -104,11 +104,16 @@ if [[ "${GO2_DEPTH_AUDIT:-0}" == 1 ]]; then
     exit 1
   fi
 fi
-PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/scenario.py" "$output"
+scenario_status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/scenario.py" "$output" || scenario_status=$?
 if [[ "${GO2_DEPTH_AUDIT:-0}" == 1 ]]; then
   touch "$output/depth-stop"
-  wait "$depth_pid"
+  depth_status=0
+  wait "$depth_pid" || depth_status=$?
+  cat "$output/depth.log"
+  if [[ "$scenario_status" == 0 && "$depth_status" != 0 ]]; then exit "$depth_status"; fi
 fi
+if [[ "$scenario_status" != 0 ]]; then exit "$scenario_status"; fi
 if [[ "${GO2_CONTACT_AUDIT:-0}" == 1 ]]; then
   touch "$output/contact-stop"
   wait "$contact_pid"

@@ -41,7 +41,7 @@ def exact_pairs(images, info, low, high):
 
 
 def save_window(output, images, info):
-    summary = json.loads((output / "summary.json").read_text())
+    summary = json.loads((output / "depth-window.json").read_text())
     start = summary["capture_start_stamp_ns"]
     # Use the declared command window only to label metrics after recording.
     stamps, pairs = exact_pairs(images, info, start + 2_000_000_000, start + 9_000_000_000)
@@ -129,7 +129,7 @@ def record(output):
         save_window(output, images, info)
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
