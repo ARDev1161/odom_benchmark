@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import subprocess
 from jackal_turn_windows import from_events
+from jackal_warehouse_input import verify as verify_warehouse
 from bisect import bisect_left
 
 from audit_jackal_lateral_support import LIDAR, SOURCE_HASH, remove_gap, require, rows
@@ -41,9 +42,12 @@ def errors(data, truth, start, end):
                 zip(("position_rmse_m", "lateral_rmse_m", "yaw_rmse_rad"), squared)})
 
 
-def audit(source, recording, exe, out, office=False):
+def audit(source, recording, exe, out, office=False, warehouse=False):
     rec = recording/"recording.json"
-    if office:
+    if warehouse:
+        verify_warehouse(source, recording)
+        selected = from_events(source)
+    elif office:
         metadata = json.loads(source.with_name("events.json").read_text())
         require(metadata["robot"] == "jackal" and metadata["seed"] == 2, "wrong office fixture")
         require(metadata["events_sha256"] == digest(source), "office events provenance")
@@ -54,6 +58,7 @@ def audit(source, recording, exe, out, office=False):
     else:
         require(digest(source) == SOURCE_HASH, "wrong sensor events")
         require(digest(rec) == RECORDING_HASH, "wrong recording")
+    turn_holdout = office or warehouse
     path = recording/"truth.jsonl"
     require(digest(path) == json.loads(rec.read_text())["file_sha256"]["truth.jsonl"], "wrong truth")
     truth = rows(path)
@@ -72,9 +77,9 @@ def audit(source, recording, exe, out, office=False):
         nominal, baseline = run(backend, "nominal", source, False)
         paired_nominal, bs = run(backend, "nominal-opt-in", source, True)
         require(baseline["sources"] == bs["sources"], "nominal sensor admission changed")
-        require(len(nominal) == len(paired_nominal) and (office or len(nominal) == 15625), "wrong clock grid")
+        require(len(nominal) == len(paired_nominal) and (turn_holdout or len(nominal) == 15625), "wrong clock grid")
         for a, b in zip(nominal, paired_nominal):
-            if not office:
+            if not turn_holdout:
                 require(not b.get("model_vy"), "nominal prior unexpectedly active")
                 require(all(a[k] == b[k] for k in a), "nominal estimate changed")
         wheels, _ = run(backend, "wheel-gyro", source, True, "imu,wheel")
@@ -82,7 +87,7 @@ def audit(source, recording, exe, out, office=False):
                 "unarmed startup fabricated support")
         reference = aligned_truth(truth, baseline["initial_stamp_ns"])
         clock = [r["stamp_ns"] for r in nominal]
-        windows = [(section, start, 2, angle) for section,start,angle in selected] if office else [
+        windows = [(section, start, 2, angle) for section,start,angle in selected] if turn_holdout else [
             (f"p{pct}", clock[len(clock)*pct//100], length, None)
             for pct,length in ((25,2),(50,2),(75,2),(50,5))]
         for section, begin, length, angle in windows:
@@ -99,14 +104,14 @@ def audit(source, recording, exe, out, office=False):
             require(all(a["vy_observed"] == b["vy_observed"] for a,b in zip(strict,candidate)), "physical vy changed")
             require(all(not r["trajectory_gap"] for r in candidate), "unexpected trajectory gap")
             first = bisect_left(clock, begin)
-            if office:
+            if turn_holdout:
                 require(candidate[:first] == paired_nominal[:first], "masked run changed before blackout")
             else:
                 require(all(not r["model_vy"] for r in candidate[:first]), "armed before physical blackout")
             modeled = [r for r in candidate[first:] if r["model_vy"] and
-                       (not office or r["stamp_ns"] < end or not r["vy_observed"] and
+                       (not turn_holdout or r["stamp_ns"] < end or not r["vy_observed"] and
                         r["stamp_ns"] < end+500_000_000)]
-            require(office or bool(modeled), "fallback did not exercise model on blackout")
+            require(turn_holdout or bool(modeled), "fallback did not exercise model on blackout")
             for r in modeled:
                 require(r["valid"] and not r["vy_observed"] and
                         .01 <= r["lateral_variance"] <= .06 and
@@ -116,7 +121,7 @@ def audit(source, recording, exe, out, office=False):
             last_model = modeled[-1]["stamp_ns"] if modeled else begin
             require(last_model - begin_model < BUDGET, "model exceeded published duration budget")
             recover = next((r["stamp_ns"] for r in candidate if r["stamp_ns"] >= end and r["vy_observed"] and r["valid"]), None)
-            if not office:
+            if not turn_holdout:
                 require(recover is not None and recover-end <= 500_000_000 and last_model < recover, "physical recovery missing")
             if length == 5:
                 tail = [r for r in candidate if begin_model+BUDGET <= r["stamp_ns"] < end]
@@ -126,7 +131,7 @@ def audit(source, recording, exe, out, office=False):
             shared = lambda data: [r for r in data if r["stamp_ns"] in shared_clock]
             modeled_clock = {r["stamp_ns"] for r in modeled}
             nominal_model_clock = [r for r in nominal if r["stamp_ns"] in modeled_clock]
-            cases.append(dict(backend=backend, location_pct=None if office else int(section[1:]), blackout_s=length,
+            cases.append(dict(backend=backend, location_pct=None if turn_holdout else int(section[1:]), blackout_s=length,
                               section=section, start_ns=begin, measured_gyro_turn_rad=angle,
                               nominal_model_ticks=sum(r["model_vy"] for r in paired_nominal[first:bisect_left(clock,end)]),
                               nominal_valid_ticks=sum(r["valid"] for r in nominal[first:bisect_left(clock,end)]),
@@ -151,6 +156,8 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for x in ("source","recording","exe","output"):
         p.add_argument(x,type=Path)
-    p.add_argument("--office", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--office", action="store_true")
+    mode.add_argument("--warehouse", action="store_true")
     a=p.parse_args()
-    audit(a.source,a.recording,a.exe,a.output,a.office)
+    audit(a.source,a.recording,a.exe,a.output,a.office,a.warehouse)

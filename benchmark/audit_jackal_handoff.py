@@ -7,6 +7,7 @@ from pathlib import Path
 import statistics
 
 from audit_jackal_bounded_fallback import errors
+from jackal_warehouse_input import PIN
 from run_clearpath_replay_matrix import aligned_truth
 
 TICK_NS = 20_000_000
@@ -60,12 +61,12 @@ def rows(path):
         return list(map(json.loads, f))
 
 
-def audit(results, recording):
+def audit(results, recording, warehouse=False):
     report = json.loads((results/"jackal-bounded-fallback.json").read_text())
     truth_path = recording/"truth.jsonl"
     rec = (recording/"recording.json").read_bytes()
-    require(hashlib.sha256(rec).hexdigest() == report["recording_sha256"] ==
-            "a06027c04569f20292eba15c2cfe6c8cfd412dee65df466668d9258988c9f631",
+    expected = PIN.recording if warehouse else "a06027c04569f20292eba15c2cfe6c8cfd412dee65df466668d9258988c9f631"
+    require(hashlib.sha256(rec).hexdigest() == report["recording_sha256"] == expected,
             "wrong recording provenance")
     require(hashlib.sha256(truth_path.read_bytes()).hexdigest() ==
             json.loads(rec)["file_sha256"]["truth.jsonl"], "truth digest mismatch")
@@ -85,7 +86,14 @@ def audit(results, recording):
         require(stamps[0] and len(set(stamps)) == 1, "different estimator origins")
         reference = aligned_truth(truth, stamps[0])
         end = case["start_ns"] + 2_000_000_000
-        at, cohorts, step, nominal_step = check_handoff(end, strict, bounded, nominal)
+        try:
+            at, cohorts, step, nominal_step = check_handoff(end, strict, bounded, nominal)
+        except ValueError as exc:
+            if not warehouse:
+                raise
+            output.append(dict(backend=backend, section=section, handoff_pass=False,
+                               reason=str(exc), recover_ms=case["recover_ms"]))
+            continue
         windows = []
         for cohort in cohorts:
             gt = {profile: errors([pair[i] for pair in cohort], reference, at, at+len(cohort)*TICK_NS)
@@ -95,16 +103,21 @@ def audit(results, recording):
             versus_nominal = {profile: math.sqrt(statistics.fmean(xy(p[i],p[2])**2 for p in cohort))
                               for i,profile in enumerate(("strict", "bounded"))}
             windows.append(dict(ticks=len(cohort), gt=gt, xy_rmse_to_unmasked_estimator_m=versus_nominal))
-        output.append(dict(backend=backend, section=section, recover_ms=(at-end)/1e6,
-                           handoff_step_m=step, nominal_step_m=nominal_step, windows=windows))
+        case_result = dict(backend=backend, section=section, recover_ms=(at-end)/1e6,
+                           handoff_step_m=step, nominal_step_m=nominal_step, windows=windows)
+        if warehouse:
+            case_result["handoff_pass"] = True
+        output.append(case_result)
     require(len(seen) == 6, "missing office cases")
-    return dict(scope="Jackal simulated office; evaluator only; fixed initial gauge", cases=output)
+    site = "warehouse/serpentine" if warehouse else "office"
+    return dict(scope=f"Jackal simulated {site}; evaluator only; fixed initial gauge", cases=output)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("results", type=Path)
     p.add_argument("recording", type=Path)
+    p.add_argument("--warehouse", action="store_true")
     a = p.parse_args()
-    report = audit(a.results, a.recording)
+    report = audit(a.results, a.recording, a.warehouse)
     print(json.dumps(report, indent=2, allow_nan=False))
