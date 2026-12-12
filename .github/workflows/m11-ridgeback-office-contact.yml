@@ -1,0 +1,95 @@
+name: M11 Ridgeback office opposite-direction holdout
+on:
+  push:
+    branches: [test/m11-ridgeback-office-contact]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [nominal, low_mu]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    env:
+      M11_RIDGEBACK_MATERIAL_SURFACE: ${{ matrix.surface }}
+      M11_RIDGEBACK_LATERAL_SIGN: '1'
+      M11_CAPTURE_STATIC_MOUNTS: '1'
+      M11_RIDGEBACK_FROZEN_PRELUDE_S: '32'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/odom_benchmark
+          ref: 0c04fa35d876403b1480d82c8a9c16c809aa5f5c
+          path: upstream/wheel-adapter
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Freeze projection and original detector regression tests
+        run: |
+          python3 -m unittest discover -s benchmark -p 'test_ridgeback*.py' -v
+          bash -n benchmark/run_clearpath.sh
+      - name: Install official Clearpath and Gazebo Harmonic dependencies
+        run: |
+          mkdir -p result
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-yaml ros-jazzy-gz-sim-vendor ros-jazzy-gz-plugin-vendor cmake g++ libeigen3-dev ros-jazzy-nav-msgs ros-jazzy-ament-cmake
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+      - name: Build evaluator-only plugin
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cmake -S robots/clearpath/material_probe -B probe-build
+          cmake --build probe-build --parallel 2
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o --parallel 2
+      - name: Capture held-out office strafe with the unchanged direct-control driver
+        id: live
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          M11_RIDGEBACK_MATERIAL_PLUGIN="$PWD/probe-build/libridgeback_material_probe.so" \
+            bash benchmark/run_clearpath.sh ridgeback office result/recording "" 73
+      - name: Verify opposite-direction recorded motion and mounts
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          folder = Path("result/recording")
+          r = json.loads((folder / "recording.json").read_text())
+          assert r["robot"] == "ridgeback" and r["pass"] and not r["route_mode"], r
+          assert r["seed"] == 73 and r["lateral_sign"] == 1, r
+          assert r["dy_m"] > .25, "actual displacement must have the intended sign"
+          assert r["command_prelude_s"] == 32, r
+          assert (folder / "static-mounts.jsonl").stat().st_size > 0
+          PY
+      - name: Score native manifold points without feeding the detector
+        if: ${{ success() }}
+        run: python3 benchmark/ridgeback_material_slip.py score result/recording result/native-material/material.jsonl
+      - name: Replay the same two native scans and wheel source (no contact or pose input)
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          export PYTHONPATH="$PWD/upstream/wheel-adapter/benchmark:${PYTHONPATH:-}"
+          mkdir -p result/pairs result/events
+          python3 benchmark/export_clearpath_scans.py --recording result/recording --robot ridgeback --output scans
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "result/pairs/$f-sensor-pairs.csv" > "result/pairs/$f-rf2o.log" 2>&1
+          done
+          python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output result/pairs
+          python3 benchmark/clearpath_replay_events.py --recording result/recording --scans scans --pairs result/pairs --robot ridgeback --output result/events
+          cp scans/scan-sources.json result/
+      - name: Associate unchanged frozen alarm with evaluator-only native material labels
+        run: python3 benchmark/ridgeback_frozen_contact.py result/recording/recording.json result/events/events.csv result/native-material/material.jsonl result/frozen-contact.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ridgeback-office-contact-${{ matrix.surface }}
+          path: result/
