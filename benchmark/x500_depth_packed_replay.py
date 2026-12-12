@@ -1,4 +1,4 @@
-"""Compare scalar and SSE4.1 dense projection on pinned observation archives."""
+"""Compare scalar, SSE4.1 and optional AVX2 dense projection on pinned observation archives."""
 import argparse
 from collections import Counter
 import json
@@ -22,15 +22,17 @@ ARMS = ("scalar", "packed")
 MODEL_COMMIT = b"e05f4312d3f28aa621157610584a4870406cb6d3"
 
 
-def compare(observations, estimate, repeats):
+def compare(observations, estimate, repeats, arms=ARMS):
     stamps, depths, k = observations
-    runs, reference = {arm: [] for arm in ARMS}, None
+    runs, reference = {arm: [] for arm in arms}, None
     for i in range(repeats):
-        for arm in ARMS if i % 2 == 0 else ARMS[::-1]:
+        start = i % len(arms)
+        for arm in arms[start:] + arms[:start]:
             cpu = []
             def timed(a, b, k, *, refine):
                 c = time.process_time_ns()
-                result = register_depth(a, b, k, refine=refine, packed_projection=(arm == "packed"))
+                result = register_depth(a, b, k, refine=refine, packed_projection=(arm == "packed"),
+                                        vector_pixels=(arm == "vector"))
                 cpu.append((time.process_time_ns() - c) / 1e6)
                 return result
 
@@ -71,6 +73,7 @@ def main():
     p.add_argument("--models", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--repeats", type=int, default=2)
+    p.add_argument("--vector-pixels", action="store_true", help="Include the explicit Linux x86-64 AVX2 arm")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--develop", type=Path, nargs=2, metavar=("MOVING", "STOPPED"))
     inputs.add_argument("--holdout", type=Path)
@@ -93,11 +96,13 @@ def main():
         observations = {"holdout_200ms": selected_inputs(*read_images(moving, "moving-observations.npz"))}
         digests = [args.sha256]
     first = next(iter(observations.values()))
-    for arm in ARMS:
-        register_depth(first[1][0], first[1][1], first[2], packed_projection=(arm == "packed"))
+    arms = ARMS + ("vector",) if args.vector_pixels else ARMS
+    for arm in arms:
+        register_depth(first[1][0], first[1][1], first[2], packed_projection=(arm == "packed"),
+                       vector_pixels=(arm == "vector"))
     _, estimate = frozen_temporal_functions()
-    measured = {name: compare(obs, estimate, args.repeats) for name, obs in observations.items()}
-    # No truth read before both arms' full temporal outputs are fixed/equal.
+    measured = {name: compare(obs, estimate, args.repeats, arms) for name, obs in observations.items()}
+    # No truth read before all arms' full temporal outputs are fixed/equal.
     poses = json.loads(moving.read("moving-evaluator-poses.json"))
     refs = json.loads(stopped.read("report.json")) if args.develop else {}
     result = {}

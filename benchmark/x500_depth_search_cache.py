@@ -11,7 +11,7 @@ import tempfile
 import numpy as np
 
 
-def _packed_supported():
+def _cpu_has(flag):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         return False
     try:
@@ -19,14 +19,28 @@ def _packed_supported():
                  if line.partition(":")[0].strip() == "flags"]
     except OSError:
         return False
-    return bool(flags) and all("sse4_1" in row for row in flags)
+    return bool(flags) and all(flag in row for row in flags)
 
 
-@lru_cache(maxsize=2)
-def _kernel(packed_projection=False):
+def _packed_supported():
+    return _cpu_has("sse4_1")
+
+
+def _vector_supported():
+    return _cpu_has("avx2")
+
+
+@lru_cache(maxsize=3)
+def _kernel(packed_projection=False, *, vector_pixels=False):
+    if packed_projection and vector_pixels:
+        raise ValueError("select one projection kernel")
+    if vector_pixels and not _vector_supported():
+        raise RuntimeError("vector pixels needs Linux x86-64 with AVX2")
     if packed_projection and not _packed_supported():
         raise RuntimeError("packed projection needs Linux x86-64 with SSE4.1")
     flags = ["-msse4.1", "-DX500_PACKED_PROJECTION"] if packed_projection else []
+    if vector_pixels:
+        flags = ["-mavx2", "-DX500_VECTOR_PIXELS"]
     # Use a private build directory; loading happens once, outside timed replay.
     with tempfile.TemporaryDirectory(prefix="x500-depth-cost-") as tmp:
         library = Path(tmp) / "cost.so"
@@ -42,7 +56,9 @@ def _kernel(packed_projection=False):
     return fn
 
 
-def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=False):
+def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=False, vector_pixels=False):
+    if packed_projection and vector_pixels:
+        raise ValueError("select one projection kernel")
     # Depth pixels and intrinsics only; no commanded poses or evaluator data.
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
     if type(sample_stride) is not int or sample_stride not in (4, 8, 16):
@@ -53,16 +69,22 @@ def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=F
     # Preserve the existing support fraction; periodic invalid pixels can
     # alias with the sparse phase even when the original input passed admission.
     if sample_stride != 4 and np.count_nonzero(valid)*11300 < 1000*z.size:
-        return register_depth(a, b, K, refine=refine, packed_projection=packed_projection)
+        return register_depth(a, b, K, refine=refine, packed_projection=packed_projection,
+                              vector_pixels=vector_pixels)
     x, y, z = ((u[valid] - cx) * z[valid] / fx, (v[valid] - cy) * z[valid] / fy, z[valid])
     assert sample_stride != 4 or len(z) >= 1000
     costs, trig, shifted_x, shifted_z = {}, {}, {}, {}
     # Keep arithmetic order and rounding intact. Reuse only identical operands.
     width, height = b.shape[1], b.shape[0]
     native = (x.dtype == y.dtype == np.float64 and z.dtype == b.dtype == np.float32)
-    if packed_projection and not native:
-        raise ValueError("packed projection needs the native float32-depth path")
-    kernel = (_kernel(True) if packed_projection else _kernel()) if native else None
+    if (packed_projection or vector_pixels) and not native:
+        raise ValueError("vector projection needs the native float32-depth path")
+    if vector_pixels:
+        kernel = _kernel(vector_pixels=True)
+    elif packed_projection:
+        kernel = _kernel(True)
+    else:
+        kernel = _kernel() if native else None
     if native:
         flat = np.ravel(b)
         residuals = np.empty(len(z), dtype=np.float64)

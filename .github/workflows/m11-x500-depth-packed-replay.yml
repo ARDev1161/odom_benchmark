@@ -1,7 +1,7 @@
 name: M11 X500 exact dense projection replay
 on:
   push:
-    branches: [exp/x500-exact-dense-order]
+    branches: [exp/x500-exact-dense-order, exp/x500-vector-pixels]
     paths:
       - '.github/workflows/m11-x500-depth-packed-replay.yml'
       - 'benchmark/x500_depth*.py'
@@ -56,8 +56,8 @@ jobs:
           X500_TEMPORAL_ARTIFACT=smoke/stopped.zip python -m unittest discover -s benchmark -p 'test_x500_depth_search_cache.py'
       - name: Replay frozen development and holdout archives
         run: |
-          python benchmark/x500_depth_packed_replay.py --models upstream/models/models --output smoke/development.json --develop smoke/moving.zip smoke/stopped.zip
-          python benchmark/x500_depth_packed_replay.py --models upstream/models/models --output smoke/holdout.json --holdout smoke/holdout-inputs.zip --sha256 "$(cut -d' ' -f1 smoke/holdout-inputs.sha256)"
+          python benchmark/x500_depth_packed_replay.py --vector-pixels --repeats 3 --models upstream/models/models --output smoke/development.json --develop smoke/moving.zip smoke/stopped.zip
+          python benchmark/x500_depth_packed_replay.py --vector-pixels --repeats 3 --models upstream/models/models --output smoke/holdout.json --holdout smoke/holdout-inputs.zip --sha256 "$(cut -d' ' -f1 smoke/holdout-inputs.sha256)"
       - uses: actions/upload-artifact@v4
         with:
           name: x500-exact-dense-results-numpy-${{ matrix.numpy }}
