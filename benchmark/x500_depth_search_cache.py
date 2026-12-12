@@ -4,19 +4,34 @@ from functools import lru_cache
 from itertools import product
 from pathlib import Path
 import os
+import platform
 import subprocess
 import tempfile
 
 import numpy as np
 
 
-@lru_cache(maxsize=1)
-def _kernel():
+def _packed_supported():
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        return False
+    try:
+        flags = [line.split(":", 1)[1].split() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                 if line.partition(":")[0].strip() == "flags"]
+    except OSError:
+        return False
+    return bool(flags) and all("sse4_1" in row for row in flags)
+
+
+@lru_cache(maxsize=2)
+def _kernel(packed_projection=False):
+    if packed_projection and not _packed_supported():
+        raise RuntimeError("packed projection needs Linux x86-64 with SSE4.1")
+    flags = ["-msse4.1", "-DX500_PACKED_PROJECTION"] if packed_projection else []
     # Use a private build directory; loading happens once, outside timed replay.
     with tempfile.TemporaryDirectory(prefix="x500-depth-cost-") as tmp:
         library = Path(tmp) / "cost.so"
         subprocess.run([os.environ.get("CC", "cc"), "-O3", "-fno-fast-math", "-ffp-contract=off",
-                        "-fPIC", "-shared", str(Path(__file__).with_name("x500_depth_cost.c")),
+                        *flags, "-fPIC", "-shared", str(Path(__file__).with_name("x500_depth_cost.c")),
                         "-o", str(library), "-lm"], check=True)
         fn = CDLL(str(library)).x500_residuals
     doubles = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
@@ -27,7 +42,7 @@ def _kernel():
     return fn
 
 
-def register_depth(a, b, K, *, refine=True, sample_stride=4):
+def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=False):
     # Depth pixels and intrinsics only; no commanded poses or evaluator data.
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
     if type(sample_stride) is not int or sample_stride not in (4, 8, 16):
@@ -38,14 +53,16 @@ def register_depth(a, b, K, *, refine=True, sample_stride=4):
     # Preserve the existing support fraction; periodic invalid pixels can
     # alias with the sparse phase even when the original input passed admission.
     if sample_stride != 4 and np.count_nonzero(valid)*11300 < 1000*z.size:
-        return register_depth(a, b, K, refine=refine)
+        return register_depth(a, b, K, refine=refine, packed_projection=packed_projection)
     x, y, z = ((u[valid] - cx) * z[valid] / fx, (v[valid] - cy) * z[valid] / fy, z[valid])
     assert sample_stride != 4 or len(z) >= 1000
     costs, trig, shifted_x, shifted_z = {}, {}, {}, {}
     # Keep arithmetic order and rounding intact. Reuse only identical operands.
     width, height = b.shape[1], b.shape[0]
     native = (x.dtype == y.dtype == np.float64 and z.dtype == b.dtype == np.float32)
-    kernel = _kernel() if native else None
+    if packed_projection and not native:
+        raise ValueError("packed projection needs the native float32-depth path")
+    kernel = (_kernel(True) if packed_projection else _kernel()) if native else None
     if native:
         flat = np.ravel(b)
         residuals = np.empty(len(z), dtype=np.float64)
