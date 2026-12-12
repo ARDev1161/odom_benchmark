@@ -93,7 +93,7 @@ def capture():
     Path("smoke/moving-evaluator-poses.json").write_text(json.dumps(poses) + "\n")
 
 
-def score(stamps, estimates, poses, models):
+def score(stamps, estimates, poses, models, *, verify_motion=None):
     from xml.etree import ElementTree as ET
 
     model = ET.parse(models / "x500_depth/model.sdf")
@@ -117,8 +117,11 @@ def score(stamps, estimates, poses, models):
     headings = np.unwrap(2 * np.arctan2(q[:, 2], q[:, 3]))
     speeds = np.linalg.norm(np.diff(xyz[:, :2], axis=0), axis=1) / dt
     yaw_rates = np.diff(headings) / dt
-    assert .10 < speeds.min() <= speeds.max() < .24, (speeds.min(), speeds.max())
-    assert .02 < yaw_rates.min() <= yaw_rates.max() < .05, (yaw_rates.min(), yaw_rates.max())
+    if verify_motion is None:
+        assert .10 < speeds.min() <= speeds.max() < .24, (speeds.min(), speeds.max())
+        assert .02 < yaw_rates.min() <= yaw_rates.max() < .05, (yaw_rates.min(), yaw_rates.max())
+    else:
+        verify_motion(speeds, yaw_rates)
     x, y, yaw = [np.interp(stamps - ts[0], ts - ts[0], v) for v in (xyz[:, 0], xyz[:, 1], headings)]
     optical_world = dict(zip(stamps.tolist(), zip(x + np.cos(yaw)*a - np.sin(yaw)*b,
                                                  y + np.sin(yaw)*a + np.cos(yaw)*b, yaw)))
