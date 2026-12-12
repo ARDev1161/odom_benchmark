@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape, quoteattr
 from contact_capture import LEGS, patch_xacro
 
 
-def instrument_xacro(source, plugin, output, low_mu):
+def instrument_xacro(source, plugin, output, low_mu, pulse_mode=None):
     source = patch_xacro(source)
     if low_mu:
         old = "<mu1>1.5</mu1>\n    <mu2>1.5</mu2>"
@@ -16,6 +16,14 @@ def instrument_xacro(source, plugin, output, low_mu):
             raise ValueError("expected pinned experiment foot-friction values")
         source = source.replace(old, "<mu1>0.05</mu1>\n    <mu2>0.05</mu2>")
     params = [f"<output>{escape(str(output))}</output>"]
+    if pulse_mode is not None:
+        if pulse_mode not in ("control", "pulse"):
+            raise ValueError("invalid unloading arm")
+        if '<origin xyz="0 0 0" rpy="0 0 0"/>\n      <geometry><sphere radius="0.013"/></geometry>' not in source:
+            raise ValueError("expected pinned 13 mm foot-pad sphere at link origin")
+        schedule = escape(str(output.with_name("pulse_schedule.txt")))
+        params.extend((f"<pulse_schedule>{schedule}</pulse_schedule>",
+                       f"<enable_pulse>{str(pulse_mode == 'pulse').lower()}</enable_pulse>"))
     for leg in LEGS:
         params.extend((f"<{leg}_link>{leg}_foot</{leg}_link>",
                        f"<{leg}_collision>{leg}_foot_collision_collision</{leg}_collision>"))
@@ -55,9 +63,10 @@ def main():
     for name in ("xacro", "installed_empty_world", "test_world", "plugin", "samples"):
         p.add_argument(name, type=Path)
     p.add_argument("surface", choices=("nominal", "low_mu"))
+    p.add_argument("--pulse-mode", choices=("control", "pulse"))
     a = p.parse_args()
     low_mu = a.surface == "low_mu"
-    model = instrument_xacro(a.xacro.read_text(), a.plugin.resolve(strict=True), a.samples.resolve(), low_mu)
+    model = instrument_xacro(a.xacro.read_text(), a.plugin.resolve(strict=True), a.samples.resolve(), low_mu, a.pulse_mode)
     world = instrument_world(a.installed_empty_world.read_text(), low_mu)
     a.xacro.write_text(model)
     a.test_world.write_text(world)
