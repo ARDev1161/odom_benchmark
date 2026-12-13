@@ -51,7 +51,7 @@ def geometry(s):
 
 class Decimator:
     def __init__(self,min_period_ns):
-        if not 50_000_000<=min_period_ns<=150_000_000:raise ValueError("RF2O pair cadence")
+        if min_period_ns != 0 and not 50_000_000<=min_period_ns<=150_000_000:raise ValueError("RF2O pair cadence")
         self.period=min_period_ns;self.last_raw=0;self.last_kept=0
         self.raw=0;self.kept=0;self.duplicates=0;self.max_raw_gap_ns=0
     def add(self,t):

@@ -10,8 +10,12 @@ using Scan=sensor_msgs::msg::LaserScan;
 using Stamp=int64_t;
 struct Item{Stamp t{};Scan s;};
 int main(int argc,char** argv){
-  if(argc!=3)return 2;
-  rclcpp::init(argc,argv);
+  if(argc!=3 && argc!=4)return 2;
+  const bool native=argc==4 && std::string(argv[3])=="--native";
+  if(argc==4 && !native)return 2;
+  const Stamp min_ns=native ? 1LL : 50000000LL;
+  const Stamp max_ns=native ? 50000000LL : 200000000LL;
+  rclcpp::init(3,argv);
   try{
     std::ifstream in(argv[1]);std::ofstream out(argv[2]);
     if(!in||!out)throw std::runtime_error("open");
@@ -29,7 +33,7 @@ int main(int argc,char** argv){
       ++attempts;
       auto a=std::move(*first);first.reset();
       out<<a.t<<','<<x.t<<',';
-      if(x.t-a.t>200000000LL||x.t-a.t<50000000LL){out<<"gap,,,\n";continue;}
+      if(x.t-a.t>max_ns||x.t-a.t<min_ns){out<<"gap,,,\n";continue;}
       core.init(a.s,origin);
       if(!core.odometryCalculation(x.s)){out<<"rejected,,,\n";continue;}
       const auto& z=core.getIncrement();

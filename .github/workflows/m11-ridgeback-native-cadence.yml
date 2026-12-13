@@ -1,0 +1,88 @@
+name: M11 Ridgeback native RF2O cadence replay
+on:
+  push:
+    branches: [test/m11-ridgeback-native-cadence]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - surface: nominal
+            id: '16630336088'
+          - surface: low_mu
+            id: '16630426062'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      SURFACE: ${{ matrix.surface }}
+      ARCHIVE_ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Validate exact independent capture and benchmark tests
+        run: |
+          python3 -m unittest discover -s benchmark -p 'test_ridgeback*.py' -v
+          curl -fLsS --retry 3 --max-time 180 "https://nightly.link/ARDev1161/odom_benchmark/actions/artifacts/${ARCHIVE_ID}.zip" -o capture.zip
+          python3 benchmark/ridgeback_native_cadence.py "$SURFACE" capture.zip archive
+      - name: Build pinned offline RF2O survey
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-nav-msgs ros-jazzy-ament-cmake libeigen3-dev cmake g++
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o --parallel 2
+      - name: Replay stock and two predeclared disjoint native phases
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result phase1
+          git rev-parse HEAD > result/benchmark-sha.txt
+          git -C upstream/rf2o rev-parse HEAD > result/rf2o-sha.txt
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+          python3 benchmark/export_clearpath_scans.py --recording archive/recording --robot ridgeback --output scans-stock
+          python3 benchmark/export_clearpath_scans.py --recording archive/recording --robot ridgeback --output scans-native --min-period-ms 0
+          for f in lidar2d_0_laser lidar2d_1_laser; do
+            tail -n +2 "scans-native/$f.txt" > "phase1/$f.txt"
+            for rep in 1 2 3; do
+              # Rotate the three runs; clock is process timing, not a realtime claim.
+              modes=(stock phase0 phase1)
+              for i in 0 1 2; do
+                arm="${modes[$(((i+rep-1)%3))]}"
+                extra=()
+                case "$arm" in
+                  stock) input="scans-stock/$f.txt" ;;
+                  phase0) input="scans-native/$f.txt"; extra=(--native) ;;
+                  phase1) input="phase1/$f.txt"; extra=(--native) ;;
+                esac
+                TIMEFORMAT="$f $arm $rep %R %U %S"
+                { time build-rf2o/rf2o_pair_survey "$input" "result/$f-$arm-$rep.csv" "${extra[@]}" > "result/$f-$arm-$rep.log" 2>&1; } 2>>result/process-timing.tsv
+              done
+            done
+            for arm in stock phase0 phase1; do
+              cmp "result/$f-$arm-1.csv" "result/$f-$arm-2.csv"
+              cmp "result/$f-$arm-1.csv" "result/$f-$arm-3.csv"
+              cp "result/$f-$arm-1.csv" "result/$f-$arm.csv"
+            done
+            cmp "archive/pairs/$f-sensor-pairs.csv" "result/$f-stock.csv"
+          done
+          cp scans-native/scan-sources.json result/native-sources.json
+          cp scans-stock/scan-sources.json result/stock-sources.json
+      - name: Score after replay using independent simulated reference
+        run: |
+          python3 benchmark/ridgeback_native_cadence.py "$SURFACE" capture.zip archive --scans scans-native --results result
+          (cd result; sha256sum * > ../SHA256SUMS; mv ../SHA256SUMS .)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ridgeback-native-cadence-${{ matrix.surface }}
+          path: result/
