@@ -1,0 +1,390 @@
+{
+  "moving": {
+    "arms": {
+      "control": {
+        "mherb.ekf": {
+          "core_valid_all": 45,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 0,
+              "t_ns": 41000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 61000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 81000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 101000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 121000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 141000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 161000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 181000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 201000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 221000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 241000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 261000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 281000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 301000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 321000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 341000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 8000000,
+          "same_tick_contact_valid_all": 45,
+          "same_tick_contact_valid_in_matched_air_window": 16
+        },
+        "mherb.ukf": {
+          "core_valid_all": 45,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 0,
+              "t_ns": 41000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 61000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 81000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 101000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 121000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 141000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 161000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 181000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 201000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 221000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 241000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 261000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 281000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 301000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 321000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 341000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 8000000,
+          "same_tick_contact_valid_all": 45,
+          "same_tick_contact_valid_in_matched_air_window": 16
+        }
+      },
+      "pulse": {
+        "mherb.ekf": {
+          "core_valid_all": 32,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 20000000,
+              "t_ns": 39000000
+            },
+            {
+              "age_ns": 40000000,
+              "t_ns": 59000000
+            },
+            {
+              "age_ns": 60000000,
+              "t_ns": 79000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 6000000,
+          "same_tick_contact_valid_all": 29,
+          "same_tick_contact_valid_in_matched_air_window": 0
+        },
+        "mherb.ukf": {
+          "core_valid_all": 32,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 20000000,
+              "t_ns": 39000000
+            },
+            {
+              "age_ns": 40000000,
+              "t_ns": 59000000
+            },
+            {
+              "age_ns": 60000000,
+              "t_ns": 79000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 6000000,
+          "same_tick_contact_valid_all": 29,
+          "same_tick_contact_valid_in_matched_air_window": 0
+        }
+      }
+    },
+    "art_sha256": "311a555e112505304b5de29f195962b1dbc1fe7d52b3cfb6aa4ddac364647ac6",
+    "id": 16672388317
+  },
+  "standing": {
+    "arms": {
+      "control": {
+        "mherb.ekf": {
+          "core_valid_all": 46,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 0,
+              "t_ns": 40000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 60000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 80000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 100000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 120000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 140000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 160000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 180000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 200000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 220000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 240000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 260000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 280000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 300000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 320000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 340000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 10000000,
+          "same_tick_contact_valid_all": 46,
+          "same_tick_contact_valid_in_matched_air_window": 16
+        },
+        "mherb.ukf": {
+          "core_valid_all": 46,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 0,
+              "t_ns": 40000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 60000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 80000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 100000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 120000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 140000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 160000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 180000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 200000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 220000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 240000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 260000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 280000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 300000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 320000000
+            },
+            {
+              "age_ns": 0,
+              "t_ns": 340000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 10000000,
+          "same_tick_contact_valid_all": 46,
+          "same_tick_contact_valid_in_matched_air_window": 16
+        }
+      },
+      "pulse": {
+        "mherb.ekf": {
+          "core_valid_all": 33,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 20000000,
+              "t_ns": 40000000
+            },
+            {
+              "age_ns": 40000000,
+              "t_ns": 60000000
+            },
+            {
+              "age_ns": 60000000,
+              "t_ns": 80000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 10000000,
+          "same_tick_contact_valid_all": 30,
+          "same_tick_contact_valid_in_matched_air_window": 0
+        },
+        "mherb.ukf": {
+          "core_valid_all": 33,
+          "core_valid_in_matched_air_window": [
+            {
+              "age_ns": 20000000,
+              "t_ns": 40000000
+            },
+            {
+              "age_ns": 40000000,
+              "t_ns": 60000000
+            },
+            {
+              "age_ns": 60000000,
+              "t_ns": 80000000
+            }
+          ],
+          "same_tick_contact_resume_after_matched_recontact_ns": 10000000,
+          "same_tick_contact_valid_all": 30,
+          "same_tick_contact_valid_in_matched_air_window": 0
+        }
+      }
+    },
+    "art_sha256": "b4e42aff324f74e94da8b70bb29344de6f32458933d8fc6ca2a9f2ac3000d15e",
+    "id": 16595738504
+  }
+}
