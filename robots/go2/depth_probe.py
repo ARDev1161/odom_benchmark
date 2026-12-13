@@ -44,8 +44,16 @@ def save_window(output, images, info):
     summary = json.loads((output / "depth-window.json").read_text())
     start = summary["capture_start_stamp_ns"]
     # Use the declared command window only to label metrics after recording.
-    stamps, pairs = exact_pairs(images, info, start + 2_000_000_000, start + 9_000_000_000)
-    if len(pairs) < 60 or len(pairs) < .90 * len(stamps):
+    low, high = start + 2_000_000_000, start + 9_000_000_000
+    stamps, pairs = exact_pairs(images, info, low, high)
+    (output / "depth-capture-timing.json").write_text(json.dumps(dict(
+        window_ns=[low, high], image_stamps_ns=stamps,
+        info_stamps_ns=sorted(t for t in info if low <= t < high),
+        paired_stamps_ns=[p[0] for p in pairs],
+    ), indent=2) + "\n")
+    if len(pairs) < 60:
+        raise ValueError(f"too few exact depth/CameraInfo pairs: {len(pairs)}/{len(stamps)} (need 60)")
+    if len(pairs) < .90 * len(stamps):
         raise ValueError(f"insufficient exact CameraInfo pairing {len(pairs)}/{len(stamps)}")
     paired = np.asarray([p[0] for p in pairs], dtype=np.int64)
     period = np.diff(paired) / 1e9

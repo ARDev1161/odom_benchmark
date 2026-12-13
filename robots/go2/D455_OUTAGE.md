@@ -12,3 +12,11 @@ Freeze pair emits first, then evaluate timing, reference-bracketed planar
 errors on identical pairs, and any admitted long pairs separately. CPU/GPU
 and real-time latency are not estimated from sensor stamps. No change to
 libodom, pose/control, TF, Nav2, hardware, defaults, or #156.
+
+
+The first hosted capture reached 20/20 exact pairs, below the unchanged
+60-frame minimum. In this fixture only, request a wall-time rate cap of 0.15
+to give rendering and transport more time per simulation step. Sensor
+settings and simulation-time acceptance are unchanged. A new raw stamp audit
+is retained on capture-gate failure; the pacing target is not a measured
+runtime or a diagnosis of which component lost frames.

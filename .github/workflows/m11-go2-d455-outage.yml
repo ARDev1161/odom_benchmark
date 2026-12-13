@@ -52,7 +52,7 @@ jobs:
           python3 robots/go2/depth_holdout.py output/go2 | tee output/go2/holdout-report.json
           python3 robots/go2/depth_holdout.py output/go2 > /tmp/go2-holdout-repeat.json
           cmp /tmp/go2-holdout-repeat.json output/go2/holdout-report.json
-          (cd output/go2 && sha256sum d455-depth.npz truth.jsonl depth-window.json holdout-report.json > SHA256SUMS)
+          (cd output/go2 && sha256sum d455-depth.npz truth.jsonl depth-window.json depth-capture-timing.json holdout-report.json > SHA256SUMS)
       - name: Replay camera gaps and reference-score frozen pairs twice
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

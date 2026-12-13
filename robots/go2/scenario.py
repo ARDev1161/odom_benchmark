@@ -69,6 +69,17 @@ def add_holdout_geometry(world, variant="original"):
         ET.SubElement(box, "size").text = size
 
 
+def pace_outage_capture(world, variant):
+    if variant != "outage":
+        return None
+    rates = world.findall("physics/real_time_factor")
+    if len(rates) != 1 or rates[0].text is None or float(rates[0].text) != 1.0:
+        raise ValueError("outage capture expected pinned physics real-time factor 1.0")
+    # Wall pacing only; the sim-time step and sensor configuration are unchanged.
+    rates[0].text = "0.15"
+    return .15
+
+
 def ground_friction(world, lower):
     if not lower:
         return None
@@ -109,7 +120,11 @@ def prepare(world_src, urdf, output):
             raise ValueError("depth holdout requires rendered D455")
         variant = os.environ.get("GO2_DEPTH_GEOMETRY", "original")
         add_holdout_geometry(world_node, variant)
-        (output / "depth-geometry.json").write_text(json.dumps({"variant": variant}) + "\n")
+        geometry = {"variant": variant}
+        target_rtf = pace_outage_capture(world_node, variant)
+        if target_rtf is not None:
+            geometry["target_realtime_factor"] = target_rtf
+        (output / "depth-geometry.json").write_text(json.dumps(geometry) + "\n")
     coefficient = ground_friction(world_node, surface == "low_mu")
     world.write(output / "headless.sdf", encoding="unicode")
     if route == "figure_s":
