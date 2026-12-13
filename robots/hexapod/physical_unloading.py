@@ -16,6 +16,34 @@ def scheduled_window(stand_start):
     return stand_start + 800 * NS, stand_start + 900 * NS
 
 
+def phase_pulse_window(phase, configured, start):
+    if configured not in ("stand", "reverse"):
+        raise ValueError("unsupported physical pulse phase")
+    if phase != configured:
+        return None
+    if configured == "stand":
+        return scheduled_window(start)
+    return start + 2000 * NS, start + 2100 * NS
+
+
+def moving_trigger(bounds, trigger, release, truth):
+    if phase_pulse_window("reverse", "reverse", bounds[0]) != (trigger, release):
+        raise ValueError("force was not scheduled at fixed offset into reverse")
+    if trigger + 700 * NS > bounds[1]:
+        raise ValueError("support recovery window extends outside reverse")
+    samples = [(t, x, y) for t, x, y in truth
+               if trigger - 350 * NS <= t <= trigger - 50 * NS]
+    if (len(samples) < 5 or samples[0][0] > trigger - 300 * NS or
+            samples[-1][0] < trigger - 100 * NS or
+            not all(0 < b[0] - a[0] <= 60 * NS for a, b in zip(samples, samples[1:])) or
+            not all(math.isfinite(v) for _, x, y in samples for v in (x, y))):
+        raise ValueError("insufficient stamped planar truth in moving pre-window")
+    delta = math.hypot(samples[-1][1] - samples[0][1], samples[-1][2] - samples[0][2])
+    if delta < .01:
+        raise ValueError("no measured translation before force")
+    return delta
+
+
 def summaries(rows, trigger, perturbed):
     pairs = defaultdict(dict)
     for r in rows:
@@ -105,10 +133,23 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for side in ("control", "pulse"):
         p.add_argument(side, type=Path)
+    p.add_argument("--moving", action="store_true")
     a = p.parse_args()
     folders = (a.control,a.pulse)
     times = [int((d/"pulse_schedule.txt").read_text().split()[0]) for d in folders]
     report = compare_native(*(records(d/"material_samples.jsonl") for d in folders), *times)
+    if a.moving:
+        for side, d, trigger in zip(("control", "pulse"), folders, times):
+            capture = json.loads((d / "report.json").read_text())
+            if capture["route"] != "holdout" or capture["errors"]:
+                raise ValueError("capture did not complete the holdout route")
+            release = int((d / "pulse_schedule.txt").read_text().split()[1])
+            def positions():
+                for r in records(d / "truth.jsonl"):
+                    pos = r["message"]["pose"]["pose"]["position"]
+                    yield r["stamp_ns"], pos["x"], pos["y"]
+            report[side]["pre_force_planar_displacement_m"] = moving_trigger(
+                capture["phase_bounds_ns"]["reverse"], trigger, release, positions())
     start,end = (report["pulse"][k] for k in ("airborne_start_ns","airborne_last_ns"))
     for name,d,trigger in zip(("control","pulse"),folders,times):
         side = report[name]

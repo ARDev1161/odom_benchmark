@@ -153,9 +153,15 @@ def main():
                 loop()
             for name, duration, v, w in ROUTES[a.route]:
                 start = sim_ns
-                if name == "stand" and os.environ.get("M11_HEXAPOD_PHYSICAL_PULSE") == "1":
-                    from physical_unloading import scheduled_window
-                    first, stop = scheduled_window(start)
+                schedule = None
+                if os.environ.get("M11_HEXAPOD_PHYSICAL_PULSE") == "1":
+                    from physical_unloading import phase_pulse_window
+                    configured = os.environ.get("M11_HEXAPOD_PULSE_PHASE", "stand")
+                    if configured not in {p[0] for p in ROUTES[a.route]}:
+                        raise RuntimeError("physical pulse phase not in route")
+                    schedule = phase_pulse_window(name, configured, start)
+                if schedule is not None:
+                    first, stop = schedule
                     pending = a.output / "pulse_schedule.tmp"
                     pending.write_text(f"{first} {stop}\n")
                     pending.replace(a.output / "pulse_schedule.txt")
