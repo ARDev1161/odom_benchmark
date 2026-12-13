@@ -4,6 +4,9 @@
 #include <math.h>
 #ifdef X500_VECTOR_PIXELS
 #include <immintrin.h>
+#ifdef X500_MASKED_GATHER
+#include <stdint.h>
+#endif
 #endif
 #include <stddef.h>
 #ifdef X500_PACKED_PROJECTION
@@ -37,6 +40,31 @@ void x500_residuals(size_t n, const double *x0, const double *y, const float *z0
         const __m256d d = _mm256_add_pd(_mm256_mul_pd(ns,x),cz);
         const __m256d u = _mm256_add_pd(_mm256_div_pd(_mm256_mul_pd(fxc,xx),d),cxc);
         const __m256d v = _mm256_add_pd(_mm256_div_pd(_mm256_mul_pd(fyc,_mm256_loadu_pd(y+i)),d),cyc);
+#ifdef X500_MASKED_GATHER
+        // Signed gather indices are representable only in this domain.
+        // Mask before truncation and before the image access; invalid lanes
+        // must not read memory or participate in the clipped residual.
+        if (width && height <= INT32_MAX / width) {
+            const __m256d ru=_mm256_round_pd(u,_MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC);
+            const __m256d rv=_mm256_round_pd(v,_MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC);
+            const __m256d zero=_mm256_setzero_pd();
+            const __m256d mx=_mm256_and_pd(_mm256_cmp_pd(ru,zero,_CMP_GE_OQ),
+                         _mm256_cmp_pd(ru,_mm256_set1_pd((double)width),_CMP_LT_OQ));
+            const __m256d my=_mm256_and_pd(_mm256_cmp_pd(rv,zero,_CMP_GE_OQ),
+                         _mm256_cmp_pd(rv,_mm256_set1_pd((double)height),_CMP_LT_OQ));
+            const __m256d m=_mm256_and_pd(mx,my);
+            const int bits=_mm256_movemask_pd(m);
+            const __m128i ix=_mm256_cvttpd_epi32(_mm256_and_pd(ru,m));
+            const __m128i iy=_mm256_cvttpd_epi32(_mm256_and_pd(rv,m));
+            const __m128i addr=_mm_add_epi32(_mm_mullo_epi32(iy,_mm_set1_epi32((int)width)),ix);
+            const __m128 av=_mm_mask_i32gather_ps(_mm_setzero_ps(),depth,addr,
+                _mm_castsi128_ps(_mm_setr_epi32(-(bits&1),-((bits>>1)&1),-((bits>>2)&1),-((bits>>3)&1))),4);
+            const __m256d diff=_mm256_andnot_pd(_mm256_set1_pd(-0.0),_mm256_sub_pd(_mm256_cvtps_pd(av),d));
+            const __m256d cap=_mm256_set1_pd(.30);
+            _mm256_storeu_pd(error+i,_mm256_blendv_pd(cap,diff,_mm256_and_pd(m,_mm256_cmp_pd(diff,cap,_CMP_LT_OQ))));
+            continue;
+        }
+#endif
         double us[4],vs[4],ds[4];
         _mm256_storeu_pd(us,_mm256_round_pd(u,_MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC));
         _mm256_storeu_pd(vs,_mm256_round_pd(v,_MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC));

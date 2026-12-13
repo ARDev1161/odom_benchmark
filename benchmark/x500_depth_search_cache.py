@@ -30,8 +30,10 @@ def _vector_supported():
     return _cpu_has("avx2")
 
 
-@lru_cache(maxsize=3)
-def _kernel(packed_projection=False, *, vector_pixels=False):
+@lru_cache(maxsize=4)
+def _kernel(packed_projection=False, *, vector_pixels=False, gather_pixels=False):
+    if gather_pixels and not vector_pixels:
+        raise ValueError("gather pixels requires vector pixels")
     if packed_projection and vector_pixels:
         raise ValueError("select one projection kernel")
     if vector_pixels and not _vector_supported():
@@ -41,6 +43,8 @@ def _kernel(packed_projection=False, *, vector_pixels=False):
     flags = ["-msse4.1", "-DX500_PACKED_PROJECTION"] if packed_projection else []
     if vector_pixels:
         flags = ["-mavx2", "-DX500_VECTOR_PIXELS"]
+        if gather_pixels:
+            flags.append("-DX500_MASKED_GATHER")
     # Use a private build directory; loading happens once, outside timed replay.
     with tempfile.TemporaryDirectory(prefix="x500-depth-cost-") as tmp:
         library = Path(tmp) / "cost.so"
@@ -56,7 +60,10 @@ def _kernel(packed_projection=False, *, vector_pixels=False):
     return fn
 
 
-def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=False, vector_pixels=False):
+def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=False, vector_pixels=False,
+                   gather_pixels=False):
+    if gather_pixels and not vector_pixels:
+        raise ValueError("gather pixels requires vector pixels")
     if packed_projection and vector_pixels:
         raise ValueError("select one projection kernel")
     # Depth pixels and intrinsics only; no commanded poses or evaluator data.
@@ -70,7 +77,7 @@ def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=F
     # alias with the sparse phase even when the original input passed admission.
     if sample_stride != 4 and np.count_nonzero(valid)*11300 < 1000*z.size:
         return register_depth(a, b, K, refine=refine, packed_projection=packed_projection,
-                              vector_pixels=vector_pixels)
+                              vector_pixels=vector_pixels, gather_pixels=gather_pixels)
     x, y, z = ((u[valid] - cx) * z[valid] / fx, (v[valid] - cy) * z[valid] / fy, z[valid])
     assert sample_stride != 4 or len(z) >= 1000
     costs, trig, shifted_x, shifted_z = {}, {}, {}, {}
@@ -80,7 +87,7 @@ def register_depth(a, b, K, *, refine=True, sample_stride=4, packed_projection=F
     if (packed_projection or vector_pixels) and not native:
         raise ValueError("vector projection needs the native float32-depth path")
     if vector_pixels:
-        kernel = _kernel(vector_pixels=True)
+        kernel = _kernel(vector_pixels=True, gather_pixels=gather_pixels)
     elif packed_projection:
         kernel = _kernel(True)
     else:
