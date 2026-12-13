@@ -113,7 +113,14 @@ jobs:
             '/model/x500_depth_smoke/pose@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V' >smoke/bridge.log 2>&1 &
           bridge_pid=$!
           OPENBLAS_NUM_THREADS=1 PYTHONPATH=benchmark python3 -B -m unittest discover -s benchmark/tests -p 'test_x500_depth*.py'
-          PYTHONPATH=benchmark OPENBLAS_NUM_THREADS=1 python3 -B - <<'PYTHON'
+          # Keep the ROS overlay's Python search path. A bare PYTHONPATH=benchmark
+          # masks rclpy even if the Jazzy Debian packages are installed.
+          PYTHONPATH="$PWD/benchmark${PYTHONPATH:+:$PYTHONPATH}" OPENBLAS_NUM_THREADS=1 /usr/bin/python3 -B - <<'PYTHON'
+          import sys
+          import rclpy
+          from sensor_msgs.msg import CameraInfo, Image
+          from tf2_msgs.msg import TFMessage
+          print(f"Capture Python: {sys.executable}; rclpy: {rclpy.__file__}", flush=True)
           from pathlib import Path
           from x500_depth_sparse_holdout import package
           import x500_depth_sparse_holdout as fixture
@@ -131,7 +138,13 @@ jobs:
            sha256sum moving-observations.npz moving-evaluator-poses.json holdout-capture.json depth.sdf models.commit capture.commit holdout-inputs.zip holdout-inputs.sha256 >SHA256SUMS
            sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: x500-fixed-cadence-independent-capture
           path: smoke/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: x500-fixed-cadence-capture-diagnostics
+          path: smoke/*.log
+          if-no-files-found: ignore
