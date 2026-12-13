@@ -42,14 +42,24 @@ def holdout_command(t):
     return 0., 0., 0.
 
 
-def add_holdout_geometry(world):
+def add_holdout_geometry(world, variant="original"):
     # Static rendered surfaces only: add no collisions or force to the gait.
-    for index, (pose, size) in enumerate((
+    boxes = (
         ("2.20 .05 .45 0 0 .30", ".45 .55 .90"),
         ("1.68 -.82 .30 0 0 -.55", ".35 .38 .60"),
         ("1.95 .76 .55 0 0 .85", ".35 .55 1.10"),
         ("3.05 -.42 .70 0 0 -.20", ".38 .56 1.40"),
-    )):
+    )
+    if variant == "outage":
+        boxes = (
+            ("2.18 -.18 .53 0 0 -.40", ".58 .44 1.06"),
+            ("1.55 .90 .37 0 0 .55", ".42 .48 .74"),
+            ("2.33 .82 .47 0 0 -.70", ".47 .50 .94"),
+            ("2.82 -.72 .61 0 0 .23", ".41 .62 1.22"),
+        )
+    elif variant != "original":
+        raise ValueError("unknown rendered holdout geometry")
+    for index, (pose, size) in enumerate(boxes):
         model = ET.SubElement(world, "model", name=f"m11_depth_holdout_{index}")
         ET.SubElement(model, "static").text = "true"
         ET.SubElement(model, "pose").text = pose
@@ -97,7 +107,9 @@ def prepare(world_src, urdf, output):
     if route == "depth_holdout":
         if not use_depth:
             raise ValueError("depth holdout requires rendered D455")
-        add_holdout_geometry(world_node)
+        variant = os.environ.get("GO2_DEPTH_GEOMETRY", "original")
+        add_holdout_geometry(world_node, variant)
+        (output / "depth-geometry.json").write_text(json.dumps({"variant": variant}) + "\n")
     coefficient = ground_friction(world_node, surface == "low_mu")
     world.write(output / "headless.sdf", encoding="unicode")
     if route == "figure_s":
