@@ -1,0 +1,43 @@
+name: M11 Waffle stock optical-flow thread budget
+on:
+  push:
+    branches: [test/m11-waffle-flow-thread-budget]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measured:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up pinned Jazzy and run unit tests
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-opencv python3-numpy
+          python3 -m unittest discover -s benchmark -p 'test_*flow*.py' -v
+      - name: Verify the exact archived simulated camera capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16344158306/zip" > capture.zip
+          echo "5a75668e6016bcdd5ed1b96ad9c13e1b0e581d409027031775cd9b399654f8ed  capture.zip" | sha256sum -c -
+          unzip -qo capture.zip 'sensors/*' -d capture
+          test -f capture/sensors/metadata.yaml
+          rm capture.zip
+      - name: Process identical native pairs with one and two OpenCV threads
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 benchmark/waffle_flow_thread_budget.py --bag capture/sensors --output result
+          lscpu > result/runner-cpu.txt
+          git rev-parse HEAD > result/source-revision.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: waffle-stock-thread-budget
+          path: result/
+          if-no-files-found: warn
