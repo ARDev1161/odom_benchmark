@@ -17,7 +17,7 @@ def scheduled_window(stand_start):
 
 
 def phase_pulse_window(phase, configured, start):
-    if configured not in ("stand", "reverse"):
+    if configured not in ("stand", "reverse", "clockwise_arc"):
         raise ValueError("unsupported physical pulse phase")
     if phase != configured:
         return None
@@ -26,11 +26,11 @@ def phase_pulse_window(phase, configured, start):
     return start + 2000 * NS, start + 2100 * NS
 
 
-def moving_trigger(bounds, trigger, release, truth):
-    if phase_pulse_window("reverse", "reverse", bounds[0]) != (trigger, release):
-        raise ValueError("force was not scheduled at fixed offset into reverse")
+def moving_trigger(bounds, trigger, release, truth, phase="reverse"):
+    if phase_pulse_window(phase, phase, bounds[0]) != (trigger, release):
+        raise ValueError("force was not scheduled at fixed offset into the requested motion phase")
     if trigger + 700 * NS > bounds[1]:
-        raise ValueError("support recovery window extends outside reverse")
+        raise ValueError("support recovery window extends outside the requested motion phase")
     samples = [(t, x, y) for t, x, y in truth
                if trigger - 350 * NS <= t <= trigger - 50 * NS]
     if (len(samples) < 5 or samples[0][0] > trigger - 300 * NS or
@@ -134,6 +134,7 @@ def main():
     for side in ("control", "pulse"):
         p.add_argument(side, type=Path)
     p.add_argument("--moving", action="store_true")
+    p.add_argument("--moving-phase", choices=("reverse", "clockwise_arc"), default="reverse")
     a = p.parse_args()
     folders = (a.control,a.pulse)
     times = [int((d/"pulse_schedule.txt").read_text().split()[0]) for d in folders]
@@ -149,7 +150,7 @@ def main():
                     pos = r["message"]["pose"]["pose"]["position"]
                     yield r["stamp_ns"], pos["x"], pos["y"]
             report[side]["pre_force_planar_displacement_m"] = moving_trigger(
-                capture["phase_bounds_ns"]["reverse"], trigger, release, positions())
+                capture["phase_bounds_ns"][a.moving_phase], trigger, release, positions(), a.moving_phase)
     start,end = (report["pulse"][k] for k in ("airborne_start_ns","airborne_last_ns"))
     for name,d,trigger in zip(("control","pulse"),folders,times):
         side = report[name]

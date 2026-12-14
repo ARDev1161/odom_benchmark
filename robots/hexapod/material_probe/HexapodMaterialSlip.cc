@@ -1,5 +1,6 @@
 // Adapted from robots/go2/material_probe (odom_benchmark #117).
-// Evaluation-only: logs Gazebo physics state after a step; publishes no transport topics.
+// Evaluation-only: logs Gazebo physics state after a step; optionally sends evaluator records over UDP loopback.
+#include "SupportUdp.hh"
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -42,6 +43,7 @@ class HexapodMaterialSlip : public System, public ISystemConfigure, public ISyst
                             {"leg_r2", {}, {}}, {"leg_r3", {}, {}}}};
   Entity model{kNullEntity}, floor{kNullEntity};
   std::ofstream stream;
+  SupportUdp supportUdp;
   std::string scheduleFile;
   bool enablePulse{false};
   bool recordGroundForce{false};
@@ -75,6 +77,8 @@ public:
     model = _model;
     const char *captureForce = std::getenv("M11_HEXAPOD_GROUND_FORCE");
     recordGroundForce = captureForce && std::string(captureForce) == "1";
+    if (recordGroundForce)
+      supportUdp.Open(std::getenv("M11_HEXAPOD_SUPPORT_PORT"));
     for (auto &foot : feet)
     {
       foot.linkName = _sdf->Get<std::string>(std::string(foot.label) + "_link");
@@ -159,6 +163,9 @@ public:
     const auto ns = duration_cast<nanoseconds>(info.simTime).count();
     const auto readNs = recordGroundForce ?
         duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count() : 0;
+    const bool sendFrame = supportUdp.Active() && ns % 10000000 == 0;
+    std::array<char, 6> frame{};
+    std::size_t footIndex = 0;
     for (const auto &foot : feet)
     {
       using gz::msgs::Contact;
@@ -176,6 +183,8 @@ public:
             floorPairs.push_back(&c);
         }
       }
+      if (sendFrame)
+        frame[footIndex++] = !data || floor == kNullEntity ? '?' : floorPairs.empty() ? '0' : '1';
       const Link link(foot.link);
       const auto p = foot.link == kNullEntity ? std::nullopt : link.WorldPose(ecm);
       const auto v = link.WorldLinearVelocity(ecm);
@@ -259,6 +268,8 @@ public:
       }
       stream << "}\n";
     }
+    if (sendFrame)
+      supportUdp.Send(ns, frame);
     stream.flush();
   }
 };
