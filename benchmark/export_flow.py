@@ -23,7 +23,7 @@ def gray(msg):
     if channels==1:return a.copy()
     return cv2.cvtColor(a.reshape(HEIGHT,WIDTH,3),cv2.COLOR_RGB2GRAY if msg.encoding=="rgb8" else cv2.COLOR_BGR2GRAY)
 
-def run(bag,out):
+def run(bag,out,*,corner_retry=False):
     raw=out.with_name("raw_without_flow.csv")
     extract(bag,raw)
     with raw.open() as f:rows=[(int(t),k,float(a),float(b)) for t,k,a,b in list(csv.reader(f))[1:]]
@@ -42,7 +42,7 @@ def run(bag,out):
         if prev is None:prev=(t,frame);continue
         t0,a=prev;prev=None
         start=time.perf_counter_ns()
-        val,reason=estimate(a,frame,(t-t0)/1e9,FLOOR_DISTANCE,focal)
+        val,reason=estimate(a,frame,(t-t0)/1e9,FLOOR_DISTANCE,focal,corner_retry=corner_retry)
         durations.append((time.perf_counter_ns()-start)/1e6)
         counts[reason]+=1
         row=dict(start_ns=t0,stamp_ns=t,reason=reason)
@@ -56,7 +56,7 @@ def run(bag,out):
     with out.open("w") as f:
         w=csv.writer(f,lineterminator="\n");w.writerow(("stamp_ns","kind","v0","v1"));w.writerows(rows)
     out.with_suffix(".flow.jsonl").write_text("".join(json.dumps(d)+"\n" for d in diagnostics))
-    summary=dict(counts=counts,height_m=FLOOR_DISTANCE,focal_px=focal,variance_m2_s2=.0025,
+    summary=dict(counts=counts,corner_retry_enabled=corner_retry,height_m=FLOOR_DISTANCE,focal_px=focal,variance_m2_s2=.0025,
                  covariance="provisional, not calibrated",time_model="disjoint interval mean at end stamp",
                  accepted_fraction=counts["ok"]/max(1,sum(v for k,v in counts.items() if k!="frames")),
                  processing_ms_p50=float(np.quantile(durations,.5)) if durations else None,
@@ -66,4 +66,5 @@ def run(bag,out):
     if counts["frames"]<20 or counts["ok"]<10:raise RuntimeError("insufficient actual flow observations")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--bag",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
-    a=p.parse_args();run(a.bag,a.output)
+    p.add_argument("--corner-retry",action="store_true",help="experiment: retry corner support with unchanged geometry gates")
+    a=p.parse_args();run(a.bag,a.output,corner_retry=a.corner_retry)

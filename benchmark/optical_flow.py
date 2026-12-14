@@ -6,12 +6,22 @@ import math
 import cv2
 import numpy as np
 
-def estimate(a,b,dt,height,focal):
+def estimate(a,b,dt,height,focal,*,corner_retry=False):
+    measured,reason=_estimate_pair(a,b,dt,height,focal,.015,7,120)
+    if corner_retry and measured is None and reason in {"texture","tracking","coverage"}:
+        # Retry only corner support, not the geometric/residual safety gates.
+        recovered,_=_estimate_pair(a,b,dt,height,focal,.008,5,170)
+        if recovered is not None:
+            return dict(recovered, corner_retry=True),"ok"
+    return measured,reason
+
+
+def _estimate_pair(a,b,dt,height,focal,quality_level,min_distance,max_corners):
     if a.shape!=b.shape or a.ndim!=2 or not .025<=dt<=.15:
         return None,"shape_or_time"
     if not (height>0 and focal>0):
         return None,"calibration"
-    p=cv2.goodFeaturesToTrack(a,120,.015,7,blockSize=5)
+    p=cv2.goodFeaturesToTrack(a,max_corners,quality_level,min_distance,blockSize=5)
     if p is None or len(p)<12:return None,"texture"
     q,st,_=cv2.calcOpticalFlowPyrLK(a,b,p,None,winSize=(21,21),maxLevel=3)
     if q is None:return None,"tracking"

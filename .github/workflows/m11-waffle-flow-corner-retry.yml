@@ -1,0 +1,46 @@
+name: M11 fresh Waffle optical-flow corner retry A/B
+on:
+  push:
+    branches: [test/m11-waffle-flow-corner-retry]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  producer-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup pinned Jazzy and offline bag dependencies
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap python3-opencv python3-numpy
+          python3 -m unittest discover -s benchmark -p 'test_*flow*.py' -v
+      - name: Download and verify the actual fresh camera bag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16344158306/zip" > capture.zip
+          echo "5a75668e6016bcdd5ed1b96ad9c13e1b0e581d409027031775cd9b399654f8ed  capture.zip" | sha256sum -c -
+          unzip -q capture.zip -d capture
+          test -f capture/sensors/metadata.yaml
+          test -f capture/truth.jsonl
+          rm capture.zip
+      - name: Test matched optical-flow pairs, no reference allowed in producer
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p result/{baseline,candidate}
+          python3 benchmark/export_flow.py --bag capture/sensors --output result/baseline/raw.csv
+          python3 benchmark/export_flow.py --bag capture/sensors --output result/candidate/raw.csv --corner-retry
+          python3 benchmark/compare_flow_corner_retry.py --baseline result/baseline/raw.flow.jsonl --candidate result/candidate/raw.flow.jsonl --truth capture/truth.jsonl --output result/comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: waffle-fresh-corner-retry-ab
+          path: result/
+          if-no-files-found: warn
