@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <optional>
 #include <iomanip>
@@ -43,6 +44,7 @@ class HexapodMaterialSlip : public System, public ISystemConfigure, public ISyst
   std::ofstream stream;
   std::string scheduleFile;
   bool enablePulse{false};
+  bool recordGroundForce{false};
   int64_t pulseStart{0}, pulseEnd{0};
   double forceN{0};
 
@@ -71,6 +73,8 @@ public:
                  EntityComponentManager &, EventManager &) override
   {
     model = _model;
+    const char *captureForce = std::getenv("M11_HEXAPOD_GROUND_FORCE");
+    recordGroundForce = captureForce && std::string(captureForce) == "1";
     for (auto &foot : feet)
     {
       foot.linkName = _sdf->Get<std::string>(std::string(foot.label) + "_link");
@@ -153,6 +157,8 @@ public:
     if (info.paused || dt <= 0 || !stream)
       return;
     const auto ns = duration_cast<nanoseconds>(info.simTime).count();
+    const auto readNs = recordGroundForce ?
+        duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count() : 0;
     for (const auto &foot : feet)
     {
       using gz::msgs::Contact;
@@ -217,7 +223,41 @@ public:
           stream << ']';
         }
       }
-      stream << "]}\n";
+      stream << "]";
+      if (recordGroundForce)
+      {
+        stream << ",\"read_steady_ns\":" << readNs << ",\"floor_force_world_n\":";
+        if (!data || floor == kNullEntity)
+          stream << "null";
+        else
+        {
+          stream << '[';
+          bool initial = true;
+          for (const auto *c : floorPairs)
+          {
+            for (int i = 0; i < c->position_size(); ++i)
+            {
+              if (!initial)
+                stream << ',';
+              initial = false;
+              if (c->wrench_size() != c->position_size())
+              {
+                stream << "null";
+                continue;
+              }
+              const auto &w = c->wrench(i);
+              const auto &body = c->collision1().id() == foot.collision ?
+                  w.body_1_wrench() : w.body_2_wrench();
+              if (body.has_force())
+                WriteXYZ<MsgXYZ>(stream, body.force());
+              else
+                stream << "null";
+            }
+          }
+          stream << ']';
+        }
+      }
+      stream << "}\n";
     }
     stream.flush();
   }
