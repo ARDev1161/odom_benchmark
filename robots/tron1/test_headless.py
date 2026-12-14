@@ -25,7 +25,15 @@ for row in truth:
 assert len(set(summary["joint_names"])) == 8
 assert summary["min_up_cos"] > 0.7
 assert summary["forward_distance_m"] > 0.3
-assert 0.15 < summary["turn_rad"] < 1.5
+if summary.get("trajectory") == "turn_holdout":
+    def yaw(row):
+        w, x, y, z = row["quat_wxyz"]
+        return math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+    observed = yaw(truth[2500]) - yaw(truth[1750])
+    turn = math.atan2(math.sin(observed), math.cos(observed))
+    assert .12 < abs(turn) < .5, turn
+else:
+    assert 0.15 < summary["turn_rad"] < 1.5
 stopping_distance = math.dist(truth[5500]["position"][:2], truth[-1]["position"][:2])
 assert stopping_distance < 0.1, stopping_distance
 print(summary)

@@ -7,7 +7,9 @@ import xml.etree.ElementTree as ET
 
 from wheel_kinematics import cross
 
-PROFILES = {"square": (0, 3.25, 0), "oblique": (25, 3.75, 4_000_000)}
+PROFILES = {"square": (0, 3.25, 0), "oblique": (25, 3.75, 4_000_000),
+            "holdout_flat": (17, 4.3, 6_000_000),
+            "holdout_raised": (17, 4.3, 6_000_000)}
 RATE_NS = 10_000_000
 WHEEL_NS = 2_000_000
 MOUNTS = ((.24, -.12, 0.), (.24, .12, 0.))
@@ -18,6 +20,11 @@ def geometry(profile):
     degrees, front, _ = PROFILES[profile]
     yaw = math.radians(degrees)
     return (math.cos(yaw), math.sin(yaw), 0.), front
+
+
+def ray_axis(profile):
+    elevation = math.radians(24) if profile == "holdout_raised" else 0.
+    return math.cos(elevation), 0., math.sin(elevation)
 
 
 def fixture_xml(path, profile):
@@ -35,7 +42,7 @@ def fixture_xml(path, profile):
                   contype="0", conaffinity="0", rgba=".6 .7 .8 1")
     base = model.find("worldbody/body[@name='base_Link']")
     for name, pos in zip(SENSOR_NAMES, MOUNTS, strict=True):
-        ET.SubElement(base, "site", name=name, pos=" ".join(map(str, pos)), zaxis="1 0 0")
+        ET.SubElement(base, "site", name=name, pos=" ".join(map(str, pos)), zaxis=" ".join(map(str, ray_axis(profile))))
         ET.SubElement(model.find("sensor"), "rangefinder", name=name, site=name)
     return ET.tostring(model, encoding="unicode")
 
@@ -55,7 +62,7 @@ def projected_position(q, distances, profile):
     if len(q) != 4 or not math.isclose(math.hypot(*q), 1, abs_tol=1e-6):
         raise ValueError("invalid IMU quaternion")
     n, front = geometry(profile)
-    incidence = dot(n, rotate(q, (1., 0., 0.)))
+    incidence = dot(n, rotate(q, ray_axis(profile)))
     if incidence < .5 or len(distances) != 2 or not all(0.05 < d < 7 for d in distances):
         return None
     projected = [front - dot(n, rotate(q, mount)) - d * incidence

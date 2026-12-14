@@ -74,7 +74,8 @@ def verify_checkout(path, expected):
         raise ValueError(f"dirty upstream checkout at {path}")
 
 
-def capture(robot, policy, out, wheel_support_eval=False, fault_case=None, range_profile=None):
+def capture(robot, policy, out, wheel_support_eval=False, fault_case=None, range_profile=None,
+            holdout_trajectory=False):
     verify_checkout(robot, ROBOT_SHA)
     verify_checkout(policy, POLICY_SHA)
     xml = robot / "pointfoot" / ROBOT_TYPE / "xml/robot.xml"
@@ -140,6 +141,12 @@ def capture(robot, policy, out, wheel_support_eval=False, fault_case=None, range
                 0.0,
                 0.35 if 6 <= t < 9 else 0.0,
             )
+            if holdout_trajectory:
+                controller.commands[:] = (
+                    .19 if 2.8 <= t < 8.6 else 0.,
+                    0.,
+                    -.23 if 3.2 <= t < 6.8 else 0.,
+                )
             controller.update()
             cmd = robot_io.cmd
 
@@ -191,6 +198,8 @@ def capture(robot, policy, out, wheel_support_eval=False, fault_case=None, range
     )
     if probe is not None:
         summary["wheel_geometry"] = probe.geometry
+    if holdout_trajectory:
+        summary["trajectory"] = "turn_holdout"
     if range_profile is not None:
         summary["range_fixture"] = range_profile
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -205,11 +214,12 @@ def main():
                         help="record a separate simulator-only wheel support evaluator stream")
     parser.add_argument('--fault-eval', choices=CASES, help='simulation-only perturbation; separate evaluator required')
     parser.add_argument("--range-profile", choices=PROFILES, help="opt in to the simulation-only ranging fixture")
+    parser.add_argument("--holdout-trajectory", action="store_true")
     args = parser.parse_args()
     if args.fault_eval and not args.wheel_support_eval:
         parser.error('--fault-eval requires --wheel-support-eval')
     capture(args.robot, args.policy, args.output, wheel_support_eval=args.wheel_support_eval, fault_case=args.fault_eval,
-            range_profile=args.range_profile)
+            range_profile=args.range_profile, holdout_trajectory=args.holdout_trajectory)
 
 
 if __name__ == "__main__":
