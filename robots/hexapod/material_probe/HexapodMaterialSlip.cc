@@ -42,6 +42,18 @@ class HexapodMaterialSlip : public System, public ISystemConfigure, public ISyst
                             {"leg_l3", {}, {}}, {"leg_r1", {}, {}},
                             {"leg_r2", {}, {}}, {"leg_r3", {}, {}}}};
   Entity model{kNullEntity}, floor{kNullEntity};
+  std::array<Entity, 4> terrainFloors{kNullEntity, kNullEntity, kNullEntity, kNullEntity};
+  bool terrain{false};
+  bool FloorReady() const {
+    if (floor == kNullEntity) return false;
+    if (terrain) for (const auto e : terrainFloors) if (e == kNullEntity) return false;
+    return true;
+  }
+  bool IsFloor(Entity e) const {
+    if (e == floor) return true;
+    if (terrain) for (const auto other : terrainFloors) if (e == other) return true;
+    return false;
+  }
   std::ofstream stream;
   SupportUdp supportUdp;
   std::string scheduleFile;
@@ -77,6 +89,8 @@ public:
     model = _model;
     const char *captureForce = std::getenv("M11_HEXAPOD_GROUND_FORCE");
     recordGroundForce = captureForce && std::string(captureForce) == "1";
+    const char *terrainMode = std::getenv("M11_HEXAPOD_TERRAIN");
+    terrain = terrainMode && std::string(terrainMode) == "1";
     if (recordGroundForce)
       supportUdp.Open(std::getenv("M11_HEXAPOD_SUPPORT_PORT"));
     for (auto &foot : feet)
@@ -132,7 +146,7 @@ public:
         }
       }
     }
-    if (floor == kNullEntity)
+    if (!FloorReady())
     {
       const auto world = ecm.ParentEntity(model);
       const auto ground = ecm.EntityByComponents(components::Model(),
@@ -141,8 +155,18 @@ public:
       {
         const auto link = Model(ground).LinkByName(ecm, "link");
         if (link != kNullEntity)
+        {
           floor = ecm.EntityByComponents(components::Collision(),
               components::Name("collision"), components::ParentEntity(link));
+          if (terrain)
+          {
+            constexpr std::array<const char *,4> names{
+                "terrain_west", "terrain_east", "terrain_south", "terrain_north"};
+            for (std::size_t i=0; i<names.size(); ++i)
+              terrainFloors[i] = ecm.EntityByComponents(components::Collision(),
+                  components::Name(names[i]), components::ParentEntity(link));
+          }
+        }
       }
     }
     for (auto &foot : feet)
@@ -177,19 +201,19 @@ public:
       const auto *data = ecm.Component<components::ContactSensorData>(foot.collision);
       std::vector<const Contact *> floorPairs;
       const char *state = "unavailable";
-      if (data && floor != kNullEntity)
+      if (data && FloorReady())
       {
         state = "no_floor_report";
         for (const auto &c : data->Data().contact())
         {
           const auto a = c.collision1().id();
           const auto b = c.collision2().id();
-          if ((a == foot.collision && b == floor) || (b == foot.collision && a == floor))
+          if ((a == foot.collision && IsFloor(b)) || (b == foot.collision && IsFloor(a)))
             floorPairs.push_back(&c);
         }
       }
       if (sendFrame)
-        frame[footIndex++] = !data || floor == kNullEntity ? '?' : floorPairs.empty() ? '0' : '1';
+        frame[footIndex++] = !data || !FloorReady() ? '?' : floorPairs.empty() ? '0' : '1';
       const Link link(foot.link);
       const auto p = foot.link == kNullEntity ? std::nullopt : link.WorldPose(ecm);
       const auto v = link.WorldLinearVelocity(ecm);
@@ -208,6 +232,12 @@ public:
           stream << p->Pos().Z() - 0.013;
         else
           stream << "null";
+      }
+      if (terrain)
+      {
+        stream << ",\"terrain_pos\":";
+        if (p) WriteXYZ<MathXYZ>(stream, p->Pos());
+        else stream << "[]";
       }
       if (twist && !floorPairs.empty())
       {
@@ -241,7 +271,7 @@ public:
       if (recordGroundForce)
       {
         stream << ",\"read_steady_ns\":" << readNs << ",\"floor_force_world_n\":";
-        if (!data || floor == kNullEntity)
+        if (!data || !FloorReady())
           stream << "null";
         else
         {

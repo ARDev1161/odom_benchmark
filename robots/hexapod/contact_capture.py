@@ -1,6 +1,7 @@
 """Evidence-only capture of native Hexapod Gazebo foot–floor contacts."""
 from bisect import bisect_right
 import json
+import os
 from pathlib import Path
 import re
 from statistics import median
@@ -9,6 +10,7 @@ import sys
 LEGS = tuple(f"leg_{side}{i}" for side in ("l", "r") for i in (1, 2, 3))
 MAX_AGE_NS = 35_000_000
 FLOOR = ["ground_plane", "link", "collision"]
+TERRAIN = ("terrain_west", "terrain_east", "terrain_south", "terrain_north")
 
 
 def patch_xacro(source):
@@ -21,12 +23,13 @@ def patch_xacro(source):
     return result
 
 
-def floor_points(leg, pairs):
+def floor_points(leg, pairs, terrain=False):
+    floors = [FLOOR] + ([FLOOR[:2] + [name] for name in TERRAIN] if terrain else [])
     foot = ["Hexapod_Robot", f"{leg}_foot", f"{leg}_foot_collision_collision"]
     count = 0
     for first, second, n in pairs:
         a, b = first.split("::")[-3:], second.split("::")[-3:]
-        if (a == foot and b == FLOOR) or (b == foot and a == FLOOR):
+        if (a == foot and b in floors) or (b == foot and a in floors):
             count += n
     return count
 
@@ -48,6 +51,7 @@ def align(rows, imu_times, joint_times):
 def subscribe(node, output):
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from ros_gz_interfaces.msg import Contacts
+    terrain = os.environ.get("M11_HEXAPOD_TERRAIN") == "1"
     latest, seen, rejected = (dict.fromkeys(LEGS, 0) for _ in range(3))
 
     def record(msg, leg):
@@ -60,7 +64,7 @@ def subscribe(node, output):
         seen[leg] += 1
         pairs = [(c.collision1.name, c.collision2.name, len(c.positions)) for c in msg.contacts]
         output.write(json.dumps(dict(leg=leg, stamp_ns=stamp,
-                                     floor_points=floor_points(leg, pairs), pairs=pairs)) + "\n")
+                                     floor_points=floor_points(leg, pairs, terrain), pairs=pairs)) + "\n")
 
     qos = QoSProfile(depth=300, reliability=ReliabilityPolicy.BEST_EFFORT)
     for leg in LEGS:
