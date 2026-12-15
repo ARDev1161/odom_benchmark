@@ -120,7 +120,12 @@ public:
           const auto mass = inertial->Data().MassMatrix().Mass();
           if (!std::isfinite(mass) || mass <= 0)
             continue;
-          const gz::math::Vector3d force(0, 0, 20.0 * mass);
+#ifdef M11_HEXAPOD_LIGHT_CAPTURE
+          constexpr double upwardAccel = 6.0;
+#else
+          constexpr double upwardAccel = 20.0;
+#endif
+          const gz::math::Vector3d force(0, 0, upwardAccel * mass);
           Link(entity).AddWorldWrench(ecm, force, gz::math::Vector3d::Zero,
                                       inertial->Data().Pose().Pos());
           forceN += force.Z();
