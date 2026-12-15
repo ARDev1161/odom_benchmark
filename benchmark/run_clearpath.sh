@@ -5,9 +5,11 @@ world="${2:?world}"
 out="$(realpath -m "${3:?output}")"
 route="${4:-}"; seed="${5:-0}"
 longitudinal="${M11_JACKAL_LONGITUDINAL_PROFILE:-}"
+spawn_z=0.15
 if [[ -n "$longitudinal" ]]; then
   [[ "$robot" == jackal && "$world" == calibration_arena && -z "$route" &&
-      "$seed" == 81 && ( "$longitudinal" == flat || "$longitudinal" == incline ) ]]
+      "$seed" == 83 && ( "$longitudinal" == flat || "$longitudinal" == incline || "$longitudinal" == downhill ) ]]
+  spawn_z="$(PYTHONPATH=benchmark python3 -c 'import sys; from jackal_longitudinal_course import spawn_z; print(spawn_z(sys.argv[1]))' "$longitudinal")"
 fi
 mkdir -p "$out/setup"
 cp "robots/clearpath/$robot.yaml" "$out/setup/robot.yaml"
@@ -56,7 +58,7 @@ for i in {1..30}; do if gz service -l | grep -q "/world/$world/create"; then bre
 gz service -l | grep "/world/$world/create"
 setsid ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' "/model/$ns/robot/pose@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V" --ros-args -r "/model/$ns/robot/pose:=/benchmark/truth" >"$out/truth-bridge.log" 2>&1 &
 pids+=("$!")
-setsid ros2 launch clearpath_gz robot_spawn.launch.py "setup_path:=$out/setup/" "world:=$world" rviz:=false use_sim_time:=true generate:=false z:=0.15 >"$out/spawn.log" 2>&1 &
+setsid ros2 launch clearpath_gz robot_spawn.launch.py "setup_path:=$out/setup/" "world:=$world" rviz:=false use_sim_time:=true generate:=false "z:=$spawn_z" >"$out/spawn.log" 2>&1 &
 pids+=("$!")
 python3 benchmark/wait_clearpath_controllers.py --namespace "$ns" | tee "$out/controller-gate.log"
 if [[ "${M11_CAPTURE_STATIC_MOUNTS:-0}" == 1 ]]; then

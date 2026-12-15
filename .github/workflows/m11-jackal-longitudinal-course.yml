@@ -1,7 +1,7 @@
-name: M11 Jackal flat and incline sensor acquisition
+name: M11 Jackal flat and downhill sensor acquisition
 on:
   push:
-    branches: [test/m11-jackal-longitudinal-course]
+    branches: [test/m11-jackal-downhill-course]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,10 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [flat, incline]
+        arm: [flat, downhill]
     env:
       ROBOT: jackal
-      SEED: '81'
+      SEED: '83'
       M11_CAPTURE_STATIC_MOUNTS: '1'
       M11_JACKAL_LONGITUDINAL_PROFILE: ${{ matrix.arm }}
     steps:
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: jackal-longitudinal-${{ matrix.arm }}-capture
+          name: jackal-descent-${{ matrix.arm }}-capture
           path: capture/
           compression-level: 0
       - uses: actions/checkout@v4
@@ -73,6 +73,6 @@ jobs:
           (cd result && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: jackal-longitudinal-${{ matrix.arm }}-events
+          name: jackal-descent-${{ matrix.arm }}-events
           path: result/
           if-no-files-found: error

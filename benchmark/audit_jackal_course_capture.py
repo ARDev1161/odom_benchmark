@@ -8,7 +8,7 @@ from pathlib import Path
 import statistics
 import subprocess
 
-from jackal_longitudinal_course import ARMS, DURATION, PROFILE
+from jackal_longitudinal_course import ARMS, DURATION, PROFILE, SEED
 
 def sha(p):
     with p.open("rb") as f:
@@ -18,10 +18,22 @@ def pitch(row):
     x,y,z,w=row["quat_xyzw"]
     return math.degrees(math.asin(max(-1.,min(1.,2*(w*y-z*x)))))
 
+def accepts_pitch(arm, settled, later):
+    delta=later-settled
+    if abs(settled)>1.5:
+        return False
+    if arm=="flat":
+        return abs(delta)<=1.5
+    if arm=="incline":
+        return -8.5<=delta<=-3.5
+    if arm=="downhill":
+        return 3.5<=delta<=8.5
+    return False
+
 def run(root,arm):
     rp=root/"recording.json"
     rec=json.loads(rp.read_text())
-    if arm not in ARMS or rec.get("longitudinal_course")!=arm or rec["robot"]!="jackal" or rec["seed"]!=81 or rec["route_mode"] or not rec["pass"]:
+    if arm not in ARMS or rec.get("longitudinal_course")!=arm or rec["robot"]!="jackal" or rec["seed"]!=SEED or rec["route_mode"] or not rec["pass"]:
         raise ValueError("wrong or incomplete capture")
     paths=rec["file_sha256"]
     for rel in ("sensors/metadata.yaml","sensors/sensors_0.mcap","truth.jsonl","static-mounts.jsonl"):
@@ -43,8 +55,7 @@ def run(root,arm):
         return a
     settled=statistics.median(pitch(r) for r in select(.8,1.45))
     later=statistics.median(pitch(r) for r in select(5.3,6.5))
-    delta=abs(later-settled)
-    if abs(settled)>1.5 or (arm=="flat" and delta>1.5) or (arm=="incline" and not 3.5<=delta<=8.5):
+    if not accepts_pitch(arm,settled,later):
         raise ValueError(f"physical incline mismatch: {arm} {settled=} {later=}")
     def vx(a,b):
         rows=select(a,b)
@@ -53,7 +64,7 @@ def run(root,arm):
     if v_drive<.18 or abs(v_brake)>.095 or v_restart<.12 or abs(v_end)>.095:
         raise ValueError(f"missing physical acceleration/braking: {v_drive=} {v_brake=} {v_restart=} {v_end=}")
     extra=[root/"worlds/calibration_arena.sdf",root/"setup/robot.urdf.xacro",root/"setup/platform/config/control.yaml"]
-    out=dict(profile=arm,seed=81,source_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+    out=dict(profile=arm,seed=SEED,source_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
              github_run_id=os.environ.get("GITHUB_RUN_ID"),
              recording_report_sha256=sha(rp),asset_sha256={str(p.relative_to(root)):sha(p) for p in extra},
              settled_pitch_deg=settled,steady_pitch_deg=later,vx_drive=v_drive,vx_braked=v_brake,

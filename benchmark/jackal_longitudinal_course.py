@@ -5,7 +5,10 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from worlds import box
 
-ARMS = ("flat", "incline")
+ARMS = ("flat", "incline", "downhill")
+SEED = 83
+RAMP_LENGTH = 4.
+SLOPE = math.radians(6)
 RAMP_START = 1.05
 DURATION = 12.0
 PROFILE = ((0.,0.),(1.5,0.),(2.5,.4),(6.8,.4),(7.6,0.),
@@ -17,6 +20,11 @@ def approach(elapsed):
             return u+(v-u)*(elapsed-a)/(b-a)
     return 0.
 
+def spawn_z(arm):
+    if arm not in ARMS:
+        raise ValueError("unknown longitudinal capture arm")
+    return .15 + (RAMP_LENGTH * math.sin(SLOPE) if arm == "downhill" else 0.)
+
 def install(path, arm):
     if arm not in ARMS:
         raise ValueError("unknown longitudinal capture arm")
@@ -26,8 +34,20 @@ def install(path, arm):
         raise ValueError("expected an untouched calibration arena")
     if arm=="flat":
         return
-    theta=math.radians(6)
-    length,width,height=4.,2.4,.22
+    theta=SLOPE
+    length,width,height=RAMP_LENGTH,2.4,.22
+    if arm == "downhill":
+        high=length*math.sin(theta)
+        start=-2.
+        box(world,"descent_deck",((start+RAMP_START)/2,0.,high/2),
+            (RAMP_START-start,width,high),"0.49 0.49 0.43 1",friction=1.)
+        center=(RAMP_START+(length*math.cos(theta)-height*math.sin(theta))/2,
+                0.,(high-height*math.cos(theta))/2)
+        box(world,"longitudinal_ramp",center,(length,width,height),"0.49 0.49 0.43 1",
+            rotation=(0.,theta,0.),friction=1.)
+        ET.indent(root)
+        root.write(path,encoding="utf-8",xml_declaration=True)
+        return
     # The uphill top face starts exactly at floor level. Its thickness
     # lies underneath the floor at entry; no step is introduced there.
     center=(RAMP_START+(length*math.cos(theta)+height*math.sin(theta))/2,

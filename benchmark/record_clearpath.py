@@ -45,8 +45,8 @@ def main():
         raise ValueError("lateral sign only for short Ridgeback simulation")
     longitudinal=os.environ.get("M11_JACKAL_LONGITUDINAL_PROFILE", "")
     if longitudinal:
-        from jackal_longitudinal_course import ARMS, DURATION, approach
-        if longitudinal not in ARMS or a.robot!="jackal" or a.route_mode or a.seed!=81:
+        from jackal_longitudinal_course import ARMS, DURATION, SEED, approach
+        if longitudinal not in ARMS or a.robot!="jackal" or a.route_mode or a.seed!=SEED:
             raise ValueError("invalid longitudinal simulation profile")
         a.seconds=DURATION
     namespace="j100_0000" if a.robot=="jackal" else "r100_0000"
