@@ -8,7 +8,7 @@ longitudinal="${M11_JACKAL_LONGITUDINAL_PROFILE:-}"
 spawn_z=0.15
 if [[ -n "$longitudinal" ]]; then
   [[ "$robot" == jackal && "$world" == calibration_arena && -z "$route" &&
-      "$seed" == 83 && ( "$longitudinal" == flat || "$longitudinal" == incline || "$longitudinal" == downhill ) ]]
+      "$seed" == 87 && ( "$longitudinal" == flat || "$longitudinal" == incline || "$longitudinal" == downhill ) ]]
   spawn_z="$(PYTHONPATH=benchmark python3 -c 'import sys; from jackal_longitudinal_course import spawn_z; print(spawn_z(sys.argv[1]))' "$longitudinal")"
 fi
 mkdir -p "$out/setup"

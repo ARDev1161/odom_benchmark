@@ -6,13 +6,13 @@ import xml.etree.ElementTree as ET
 from worlds import box
 
 ARMS = ("flat", "incline", "downhill")
-SEED = 83
+SEED = 87
 RAMP_LENGTH = 4.
 SLOPE = math.radians(6)
 RAMP_START = 1.05
-DURATION = 12.0
+DURATION = 16.0
 PROFILE = ((0.,0.),(1.5,0.),(2.5,.4),(6.8,.4),(7.6,0.),
-           (8.5,0.),(9.5,.3),(10.5,.3),(11.,0.),(DURATION,0.))
+           (12.,0.),(13.,.3),(14.,.3),(14.6,0.),(DURATION,0.))
 
 def approach(elapsed):
     for (a,u),(b,v) in zip(PROFILE,PROFILE[1:]):

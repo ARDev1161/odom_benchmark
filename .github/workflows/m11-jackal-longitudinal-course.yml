@@ -1,7 +1,7 @@
-name: M11 Jackal flat and downhill sensor acquisition
+name: M11 Jackal sustained stop on flat and downhill
 on:
   push:
-    branches: [test/m11-jackal-downhill-course]
+    branches: [test/m11-jackal-stopped-grade]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
         arm: [flat, downhill]
     env:
       ROBOT: jackal
-      SEED: '83'
+      SEED: '87'
       M11_CAPTURE_STATIC_MOUNTS: '1'
       M11_JACKAL_LONGITUDINAL_PROFILE: ${{ matrix.arm }}
     steps:
@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the frozen profile and approach geometry
-        run: python3 -m unittest discover -s benchmark -p test_jackal_longitudinal_course.py -v
+        run: python3 -m unittest discover -s benchmark -p test_jackal*.py -v
       - name: Install Jazzy simulator on the selected mirror
         timeout-minutes: 40
         run: |
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: jackal-descent-${{ matrix.arm }}-capture
+          name: jackal-stop-${{ matrix.arm }}-capture
           path: capture/
           compression-level: 0
       - uses: actions/checkout@v4
@@ -73,6 +73,6 @@ jobs:
           (cd result && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: jackal-descent-${{ matrix.arm }}-events
+          name: jackal-stop-${{ matrix.arm }}-events
           path: result/
           if-no-files-found: error

@@ -7,7 +7,7 @@ from jackal_longitudinal_course import approach, install, DURATION, RAMP_START
 
 class JackalCourseTest(unittest.TestCase):
     def test_command_cycle_is_uniform_and_stops(self):
-        expected={0:0,1.5:0,2:.20,2.5:.4,5:.4,6.8:.4,7.2:.2,7.6:0,8.5:0,9:.15,9.5:.3,10.5:.3,11:.0,12:.0}
+        expected={0:0,1.5:0,2:.20,2.5:.4,5:.4,6.8:.4,7.2:.2,7.6:0,9.5:0,12:0,12.5:.15,13:.3,14:.3,14.6:.0,16:.0}
         for t,v in expected.items():
             self.assertAlmostEqual(approach(t),v,delta=1e-9,msg=t)
         travel=sum(approach(i*.01)*.01 for i in range(int(DURATION/.01)))
