@@ -4,6 +4,11 @@ robot="${1:?robot}"
 world="${2:?world}"
 out="$(realpath -m "${3:?output}")"
 route="${4:-}"; seed="${5:-0}"
+longitudinal="${M11_JACKAL_LONGITUDINAL_PROFILE:-}"
+if [[ -n "$longitudinal" ]]; then
+  [[ "$robot" == jackal && "$world" == calibration_arena && -z "$route" &&
+      "$seed" == 81 && ( "$longitudinal" == flat || "$longitudinal" == incline ) ]]
+fi
 mkdir -p "$out/setup"
 cp "robots/clearpath/$robot.yaml" "$out/setup/robot.yaml"
 if [[ "$robot" == jackal ]]; then ns=j100_0000; else ns=r100_0000; fi
@@ -26,6 +31,9 @@ plugin="""<gazebo><plugin filename="gz-sim-pose-publisher-system" name="gz::sim:
 p.write_text(s.replace("</robot>",plugin+"\n</robot>"))
 PY
 python3 benchmark/worlds.py --output "$out/worlds"
+if [[ -n "$longitudinal" ]]; then
+  python3 benchmark/jackal_longitudinal_course.py "$longitudinal" "$out/worlds/$world.sdf"
+fi
 # Add missing built-in IMU magnetometer system; world geometry unchanged.
 python3 - "$out/worlds/$world.sdf" <<'PY'
 import sys,xml.etree.ElementTree as ET

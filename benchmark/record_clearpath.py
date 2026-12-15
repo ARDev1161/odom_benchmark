@@ -43,6 +43,12 @@ def main():
     lateral_sign=int(os.environ.get("M11_RIDGEBACK_LATERAL_SIGN","1"))
     if lateral_sign not in (-1,1) or (lateral_sign==-1 and (a.robot!="ridgeback" or a.route_mode)):
         raise ValueError("lateral sign only for short Ridgeback simulation")
+    longitudinal=os.environ.get("M11_JACKAL_LONGITUDINAL_PROFILE", "")
+    if longitudinal:
+        from jackal_longitudinal_course import ARMS, DURATION, approach
+        if longitudinal not in ARMS or a.robot!="jackal" or a.route_mode or a.seed!=81:
+            raise ValueError("invalid longitudinal simulation profile")
+        a.seconds=DURATION
     namespace="j100_0000" if a.robot=="jackal" else "r100_0000"
     model=namespace+"/robot"
     rclpy.init();node=rclpy.create_node("clearpath_capture")
@@ -96,7 +102,9 @@ def main():
                 continue
             elapsed=(state["clock"]-state["start"])/NS
             cmd=TwistStamped();cmd.header.stamp.sec=state["clock"]//NS;cmd.header.stamp.nanosec=state["clock"]%NS
-            if elapsed<a.seconds-1:
+            if longitudinal:
+                cmd.twist.linear.x=approach(elapsed)
+            elif elapsed<a.seconds-1:
                 if a.robot=="ridgeback":cmd.twist.linear.y=.15*lateral_sign
                 else:cmd.twist.linear.x=.2;cmd.twist.angular.z=.12
             pub.publish(cmd)
@@ -122,6 +130,8 @@ def main():
         report["travel_m"]=traveled
         if a.route_mode:
             report["pass"]=end and len(motion)>20 and traveled>35 and wheels>=4 and bool(counts) and min(counts.values())>=5
+        if longitudinal:
+            report["longitudinal_course"]=longitudinal
         report["file_sha256"]={}
         for f in sorted(a.output.rglob("*")):
             if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml"):
