@@ -1,0 +1,89 @@
+name: M11 Jackal same-capture RF2O cadence
+on:
+  push:
+    branches: [test/m11-jackal-stopped-grade-cadence]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: flat
+            manifest: e0e6f1e383f52ab3f0bec28f955dff12de9b02df09a8f8c8cf3edaa63973538d
+          - arm: downhill
+            manifest: e13585f091d52de539d0c1152504673239a0d4d8e93dde8072ff4d84979100f5
+    env:
+      ARM: ${{ matrix.arm }}
+      MANIFEST: ${{ matrix.manifest }}
+      OLD_HEAD: 8df7f00bfc0f44253af8386593f38d09ce92e83c
+      RF2O: 997c5ea54d1db0e815a84177fba25f05e8502319
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '49532103916'
+          name: jackal-stop-${{ matrix.arm }}-capture
+          path: capture
+      - name: Verify immutable snapshot and exact physical scenario
+        run: |
+          set -euo pipefail
+          test "$(cat capture/commit.txt)" = "$OLD_HEAD"
+          (cd capture; echo "$MANIFEST  SHA256SUMS" | sha256sum -c -; sha256sum --strict -c SHA256SUMS)
+          python3 - <<'PY'
+          import json,os
+          a=json.load(open('capture/acceptance.json'))
+          assert a['github_run_id']=='49532103916' and a['profile']==os.environ['ARM']
+          assert a['source_commit']==os.environ['OLD_HEAD'] and a['seed']==87
+          assert a['stop_displacement_m']<=.02 and a['restart_late_vx']-a['restart_early_vx']>=.12
+          PY
+      - name: Install Jazzy readers
+        timeout-minutes: 24
+        run: |
+          set -euo pipefail
+          bash benchmark/select_ubuntu_mirror.sh
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap ros-jazzy-ament-cmake libeigen3-dev python3-yaml
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Re-export the same recording at both scan cadences
+        run: |
+          set -e -o pipefail
+          source /opt/ros/jazzy/setup.bash
+          test "$(git -C upstream/rf2o rev-parse HEAD)" = "$RF2O"
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          for rate in 100 50; do
+            scans="scans-$rate"
+            out="result/$rate"
+            mkdir -p "$out/pairs" "$out/events"
+            python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot jackal --output "$scans" --min-period-ms "$rate"
+            for scan in "$scans"/*.txt; do
+              f="$(basename "$scan" .txt)"
+              /usr/bin/time -v -o "$out/pairs/$f-time.txt" build-rf2o/rf2o_pair_survey "$scan" "$out/pairs/$f-sensor-pairs.csv" > "$out/pairs/$f-rf2o.log" 2>&1
+            done
+            python3 benchmark/clearpath_rf2o_pairs.py produce --scans "$scans" --output "$out/pairs"
+            python3 benchmark/clearpath_replay_events.py --recording capture/recording --scans "$scans" --pairs "$out/pairs" --robot jackal --output "$out/events"
+            cp "$scans"/scan-sources.json capture/{acceptance.json,commit.txt} "$out/"
+            git -C upstream/rf2o rev-parse HEAD > "$out/rf2o-revision.txt"
+            (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          done
+          git rev-parse HEAD > result/producer-commit.txt
+          cp capture/SHA256SUMS result/input-capture.sha256
+          dpkg-query -W 'ros-jazzy-*' > result/ros-package-versions.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jackal-stop-${{ matrix.arm }}-cadence
+          path: result/
+          if-no-files-found: error
