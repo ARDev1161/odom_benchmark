@@ -32,3 +32,20 @@ only sensor observations; Gazebo truth and native sole height go only
 to the independent checker. No default, physical robot or controller
 change. The control schedule is generated purely for capture compatibility
 and both archives must record zero applied force.
+
+#### Different-foot edge-margin holdout
+
+The new geometry is an independently captured holdout targeting right rear
+(`leg_r3`), not the previously exercised right front. Selection uses only
+the archived pre-recess flat arm at commit `975449afb0`, not the failed
+recess contact traces. Verify the archived flat manifest, then run
+`python3 robots/hexapod/design_edge_holdout.py <verified-flat-dir>`
+(NumPy). The emitted JSON must equal `edge_holdout_design.json`.
+
+The chosen 100x100 mm rectangle gives 61 consecutive flat milliseconds
+with load on the target and another supported foot inside the 22 mm center
+margin, and no crossings within the edge band at less than 3 mm nominal
+clearance in the frozen 1.7–2.4 s window. The previous geometry has 514
+such low edge-band milliseconds on the flat tape. This is solely a design
+screen; altered motion in the recessed arm can still hit a side. No
+physical acceptance criterion or stock contact-odometry path changes.
