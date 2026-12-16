@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
           python3 -m unittest discover -s benchmark -p 'test_*flow*.py'
-          python3 -m unittest discover -s benchmark -p test_waffle_floor_contrast.py
+          python3 -m unittest discover -s benchmark -p '*waffle_floor_contrast.py'
       - name: Record and score native downward camera on office lower loop
         env:
           M11_FLOOR_CONTRAST: ${{ matrix.floor }}
