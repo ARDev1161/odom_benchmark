@@ -1,0 +1,64 @@
+name: M11 Waffle floor-contrast holdout
+on:
+  push:
+    branches: [test/m11-waffle-floor-contrast]
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        floor: [stock, weak]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ROBOTIS-GIT/turtlebot3_simulations
+          ref: 45633014a14e8f438495b532a723e4ad45cbbd31
+          path: upstream/turtlebot3
+          persist-credentials: false
+      - name: Install pinned Gazebo ROS environment
+        run: |
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 python3-opencv python3-numpy libeigen3-dev ros-jazzy-nav2-controller ros-jazzy-nav2-regulated-pure-pursuit-controller ros-jazzy-nav2-msgs ros-jazzy-tf2-ros ros-jazzy-tf2-msgs
+          python3 -m unittest discover -s benchmark -p 'test_*flow*.py'
+          python3 -m unittest discover -s benchmark -p test_waffle_floor_contrast.py
+      - name: Record and score native downward camera on office lower loop
+        env:
+          M11_FLOOR_CONTRAST: ${{ matrix.floor }}
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source-revision.txt
+          python3 benchmark/waffle_floor_contrast.py wrap benchmark/run_flow.sh "$RUNNER_TEMP/capture.sh"
+          bash -n "$RUNNER_TEMP/capture.sh"
+          bash "$RUNNER_TEMP/capture.sh" upstream/turtlebot3 output office lower_loop 71
+          python3 benchmark/capture_provenance.py --root output --robot turtlebot3 --world office --route lower_loop --seed 71 --profile downward_camera
+          status=0
+          python3 benchmark/export_flow.py --bag output/sensors --output output/raw.csv > evidence/export.log 2>&1 || status=$?
+          if (( status )); then
+            cat evidence/export.log
+            test "$M11_FLOOR_CONTRAST" = weak
+            tail -n 1 evidence/export.log | grep -Fx 'RuntimeError: insufficient actual flow observations'
+          fi
+          python3 benchmark/waffle_floor_contrast.py report output "$M11_FLOOR_CONTRAST"
+          sha256sum output/sensors/*.mcap > evidence/native-sensors.sha256
+          cp output/{world.sdf,route-result.json,truth.jsonl,texture-transform.json,floor-contrast.json,raw.flow.json,raw.flow.jsonl,capture-provenance.json} evidence/
+          (cd evidence; sha256sum *.json *.jsonl *.sdf *.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: waffle-floor-contrast-${{ matrix.floor }}
+          if-no-files-found: warn
+          path: |
+            evidence/
+            output/route.log
+            output/gazebo.log
+            output/bridge.log
