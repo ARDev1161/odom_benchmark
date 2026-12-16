@@ -1,0 +1,20 @@
+{
+  "bounds_m": [
+    -0.27,
+    -0.19,
+    0.3,
+    0.38
+  ],
+  "candidates": 18,
+  "first_inside_guard_ms": 1566,
+  "flat_capture": "975449afb0c6c2db8f32b16a3f3c4f88ba321d56",
+  "foot": "leg_r1",
+  "other_feet_near": 0,
+  "phase_samples": [
+    1900,
+    2389
+  ],
+  "run_ms": 79,
+  "tape_sha256": "7967c073e88f72dc3d8a8d3d5248604603869464d5274039d1c29d2a47f91307",
+  "total_loaded_near_pocket": 894
+}

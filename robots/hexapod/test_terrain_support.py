@@ -18,10 +18,16 @@ class TerrainTest(unittest.TestCase):
                 self.assertAlmostEqual(center[2]+size[2]/2,terrains(mode)[c.get('name')][-1])
             self.assertEqual(len(xml.findall('.//plane')),0)
 
+    def test_frozen_single_foot_fixture(self):
+        self.assertEqual(terrains('flat')['collision'],(-.27,-.19,.30,.38,0.))
+        self.assertEqual(terrains('recess')['collision'],(-.27,-.19,.30,.38,-.045))
+        self.assertEqual(height([.30,.35,.013], 'recess'), 0.)
+        self.assertEqual(height([-.23,.34,.013], 'recess'), -.045)
+
     def test_edge_is_never_proof(self):
-        self.assertEqual(height([.30,.35,.013],'recess'),-.045)
-        self.assertEqual(height([.30,.35,.013],'flat'),0)
-        self.assertIsNone(height([.232,.35,.013],'recess'))
+        self.assertEqual(height([-.23,.34,.013],'recess'),-.045)
+        self.assertEqual(height([-.23,.34,.013],'flat'),0)
+        self.assertIsNone(height([-.265,.34,.013],'recess'))
         self.assertEqual(height([-.12,.35,.013],'recess'),0)
         self.assertIsNone(height([], 'recess'))
 
@@ -34,11 +40,11 @@ class TerrainTest(unittest.TestCase):
 
     def test_probe_requires_physical_gap_and_remaining_support(self):
         a,b=frame(),frame(('leg_l2',))
-        for f in a.values():f.update(terrain_pos=[.31,.35,.013])
-        for f in b.values():f.update(terrain_pos=[.31,.35,.013])
+        for f in a.values():f.update(terrain_pos=[-.23,.34,.013])
+        for f in b.values():f.update(terrain_pos=[-.23,.34,.013])
         b['leg_l2']['terrain_pos']=[-.12,.35,.013]
         self.assertEqual(qualifying(a,b), ('partial',['leg_l1']))
-        b['leg_l1']['terrain_pos']=[.23,.35,.013]
+        b['leg_l1']['terrain_pos']=[-.27,.34,.013]
         self.assertEqual(qualifying(a,b), ('edge_or_open',[]))
         b['leg_l2']['floor_force_world_n']=[[0,0,.1]]
         self.assertEqual(qualifying(a,b), ('no_support',[]))

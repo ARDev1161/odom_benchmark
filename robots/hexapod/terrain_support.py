@@ -11,7 +11,7 @@ from material_setup import instrument_world
 from partial_support import FEET, NS, PHASE, records, transport_score
 from support_force import measure
 
-X0,X1,Y0,Y1 = .23,.47,.22,.58
+X0,X1,Y0,Y1 = -.27,-.19,.30,.38
 RADIUS = .013
 HALF = 50.
 DEPTH = .045

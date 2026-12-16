@@ -4,10 +4,18 @@ The 6 m/s² body-force experiment reduced floor load without qualifying
 clearance. This fresh fixture changes terrain instead of body acceleration.
 Both arms use the same five stationary boxes replacing the original plane,
 same stock route, nominal surfaces and zero applied pulse. Only the centre
-rectangle x=[0.23,0.47], y=[0.22,0.58] is lowered by 45 mm in the recess arm.
-Its location was chosen from the archived flat clockwise-arc foot positions
-before capturing either arm. Flat is a matched tessellated placebo: edges
-remain in equivalent places. Do not score an unconstrained fit to the result.
+rectangle x=[-0.27,-0.19], y=[0.30,0.38] is lowered by 45 mm in the recess arm.
+The prior wider patch affected at least two feet and the clockwise-arc
+translation fell to 83.8 mm; the capture correctly failed the 100 mm gate.
+This 80 × 80 mm follow-up was frozen before capturing either new arm, using
+only the verified prior *flat* artifact 16943768355. The original nominal
+track predicts a loaded leg_r1 inside the clearance margin for 79 consecutive
+milliseconds within the scoring window. No other nominal foot enters the
+19 mm expansion before the arc ends. These are design inputs, not new Gazebo
+results. Run `design_narrow_recess.py PATH_TO_PRIOR_FLAT_CAPTURE` to regenerate
+`narrow_recess_design.json`. Flat is a matched tessellated placebo: edges
+remain in equivalent places. Keep the 100 mm whole-arc capture gate and the
+existing partial scoring criteria; do not relabel ineligible captures.
 
 Fixed phase-relative window 1.7–2.4 s into the clockwise arc. An event needs
 the same foot loaded in the matched flat frame and reporting no contact in
