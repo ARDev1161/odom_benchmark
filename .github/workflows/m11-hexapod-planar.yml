@@ -1,7 +1,7 @@
 name: M11 Hexapod planar aperture holdout
 on:
   push:
-    branches: [test/m11-hexapod-planar-aperture]
+    branches: [test/m11-hexapod-planar-aperture, test/m11-hexapod-planar-normals]
   workflow_dispatch:
 permissions:
   contents: read
