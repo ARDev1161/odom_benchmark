@@ -1,7 +1,7 @@
 name: M11 Hexapod terrain recess holdout
 on:
   push:
-    branches: [test/m11-hexapod-terrain-recess]
+    branches: [test/m11-hexapod-terrain-recess, test/m11-hexapod-rear-foot-capture]
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,6 +29,18 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-numpy
           python3 -m unittest discover -s robots/hexapod -p 'test_*.py' -v
           bash -n robots/hexapod/run_headless_smoke.sh
+          if [[ "$GITHUB_REF_NAME" == test/m11-hexapod-rear-foot-capture ]]; then
+            PYTHONPATH=robots/hexapod python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from terrain_support import terrains
+          design = json.loads(Path("robots/hexapod/edge_holdout_design.json").read_text())
+          x0,x1,y0,y1 = design["selected"]["bounds_m"]
+          assert design["selected"]["foot"] == "leg_r3"
+          assert terrains("flat")["collision"] == (x0,x1,y0,y1,0.0)
+          assert terrains("recess")["collision"] == (x0,x1,y0,y1,-0.045)
+          PY
+          fi
       - name: Install simulation-only dependencies
         shell: bash
         run: |
