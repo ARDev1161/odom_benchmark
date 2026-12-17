@@ -44,6 +44,7 @@ class HexapodMaterialSlip : public System, public ISystemConfigure, public ISyst
   Entity model{kNullEntity}, floor{kNullEntity};
   std::array<Entity, 4> terrainFloors{kNullEntity, kNullEntity, kNullEntity, kNullEntity};
   bool terrain{false};
+  bool planarTerrain{false};
   bool FloorReady() const {
     if (floor == kNullEntity) return false;
     if (terrain) for (const auto e : terrainFloors) if (e == kNullEntity) return false;
@@ -91,6 +92,7 @@ public:
     recordGroundForce = captureForce && std::string(captureForce) == "1";
     const char *terrainMode = std::getenv("M11_HEXAPOD_TERRAIN");
     terrain = terrainMode && std::string(terrainMode) == "1";
+    planarTerrain = terrainMode && std::string(terrainMode) == "planar";
     if (recordGroundForce)
       supportUdp.Open(std::getenv("M11_HEXAPOD_SUPPORT_PORT"));
     for (auto &foot : feet)
@@ -200,6 +202,7 @@ public:
       using gz::msgs::Contact;
       const auto *data = ecm.Component<components::ContactSensorData>(foot.collision);
       std::vector<const Contact *> floorPairs;
+      unsigned foreignContacts = 0;
       const char *state = "unavailable";
       if (data && FloorReady())
       {
@@ -210,6 +213,8 @@ public:
           const auto b = c.collision2().id();
           if ((a == foot.collision && IsFloor(b)) || (b == foot.collision && IsFloor(a)))
             floorPairs.push_back(&c);
+          else
+            ++foreignContacts;
         }
       }
       if (sendFrame)
@@ -233,8 +238,9 @@ public:
         else
           stream << "null";
       }
-      if (terrain)
+      if (terrain || planarTerrain)
       {
+        if (planarTerrain) stream << ",\"foreign_contacts\":" << foreignContacts;
         stream << ",\"terrain_pos\":";
         if (p) WriteXYZ<MathXYZ>(stream, p->Pos());
         else stream << "[]";
