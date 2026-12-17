@@ -16,11 +16,13 @@ GUARD=.023
 def mesh(arm):
     if arm not in ('flat','recess'): raise ValueError(arm)
     xyz=[f'v {x} {y} 0' for y in (-5,Y0,Y1,5) for x in (-5,X0,X1,5)]
+    # DART ignores a submesh when imported normals do not match its vertices.
+    xyz.append('vn 0 0 1')
     for y in range(3):
         for x in range(3):
             if (x,y)==(1,1) and arm=='recess': continue
             a=y*4+x+1
-            xyz.extend([f'f {a} {a+1} {a+5}',f'f {a} {a+5} {a+4}'])
+            xyz.extend([f'f {a}//1 {a+1}//1 {a+5}//1',f'f {a}//1 {a+5}//1 {a+4}//1'])
     return '\n'.join(xyz)+'\n'
 
 def world(path, arm, out):

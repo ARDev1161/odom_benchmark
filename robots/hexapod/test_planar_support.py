@@ -3,11 +3,15 @@ from planar_support import mesh, grade, WINDOW
 class PlanarTest(unittest.TestCase):
     def test_two_faces_only_removed(self):
         a=mesh('flat').splitlines(); b=mesh('recess').splitlines()
-        self.assertEqual(a[:16],b[:16])
-        self.assertEqual(len(a),34)
-        self.assertEqual(len(b),32)
-        self.assertEqual(b,a[:24]+a[26:])
+        self.assertEqual(a[:17],b[:17])
+        self.assertEqual(a[16],"vn 0 0 1")
+        self.assertEqual(len(a),35)
+        self.assertEqual(len(b),33)
+        self.assertEqual(b,a[:25]+a[27:])
         self.assertTrue(all(float(v.split()[3])==0 for v in a[:16]))
+        for face in a[17:] + b[17:]:
+            self.assertEqual(len(face.split()),4)
+            self.assertTrue(all(c.endswith("//1") for c in face.split()[1:]))
     def test_baseline_required(self):
         good={t:True for t in list(WINDOW)[::20]}
         one={list(WINDOW)[0]:True}
