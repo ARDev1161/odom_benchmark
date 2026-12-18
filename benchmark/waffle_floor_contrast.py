@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import numpy as np
 
-def attenuate(image):
+def attenuate(image, factor=.15):
     if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("8-bit three-channel texture required")
-    return np.rint(128 + .15 * (image.astype(np.float32) - 128)).astype(np.uint8)
+    if not np.isfinite(factor) or not 0 < factor <= 1:
+        raise ValueError("contrast factor outside (0, 1]")
+    return np.rint(128 + factor * (image.astype(np.float32) - 128)).astype(np.uint8)
 
 def wrap(shell):
     prefix = 'export GZ_SIM_RESOURCE_PATH='
@@ -67,7 +69,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser();s=p.add_subparsers(dest='action',required=True)
     w=s.add_parser('wrap');w.add_argument('stock',type=Path);w.add_argument('output',type=Path)
     for cmd in ('texture','report'):
-        x=s.add_parser(cmd);x.add_argument('path',type=Path);x.add_argument('arm',choices=('stock','weak'))
+        x=s.add_parser(cmd);x.add_argument('path',type=Path);x.add_argument('arm',choices=('stock','weak','medium') if cmd=='texture' else ('stock','weak'))
     a=p.parse_args()
     if a.action=='wrap':a.output.write_text(wrap(a.stock.read_text()))
     elif a.action=='texture':
@@ -75,6 +77,7 @@ if __name__=='__main__':
         im=cv2.imread(str(a.path),cv2.IMREAD_COLOR)
         if im is None:raise SystemExit('texture missing')
         before=hashlib.sha256(a.path.read_bytes()).hexdigest()
-        if a.arm=='weak' and not cv2.imwrite(str(a.path),attenuate(im)):raise SystemExit('texture write failed')
-        (a.path.parent/'texture-transform.json').write_text(json.dumps(dict(arm=a.arm,stock_sha256=before,used_sha256=hashlib.sha256(a.path.read_bytes()).hexdigest()),sort_keys=True)+'\n')
+        factor={'stock':1.,'weak':.15,'medium':.45}[a.arm]
+        if a.arm!='stock' and not cv2.imwrite(str(a.path),attenuate(im,factor)):raise SystemExit('texture write failed')
+        (a.path.parent/'texture-transform.json').write_text(json.dumps(dict(arm=a.arm,contrast_factor=factor,stock_sha256=before,used_sha256=hashlib.sha256(a.path.read_bytes()).hexdigest()),sort_keys=True)+'\n')
     else:reporting(a.path,a.arm)

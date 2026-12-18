@@ -1,7 +1,7 @@
-name: M11 Waffle floor-contrast replay capture
+name: M11 Waffle startup contrast independent holdout
 on:
   push:
-    branches: [test/m11-waffle-admission-capture]
+    branches: [test/m11-waffle-startup-holdout-89]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        floor: [stock, weak]
+        floor: [stock, weak, medium]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -30,6 +30,7 @@ jobs:
           python3 -m unittest discover -s benchmark -p 'test_*flow*.py'
           python3 -m unittest discover -s benchmark -p '*waffle_floor_contrast.py'
           python3 -m unittest discover -s benchmark -p 'test_waffle_admission.py'
+          python3 -m unittest discover -s benchmark -p 'test_waffle_startup_holdout.py'
       - name: Record and score native downward camera on office lower loop
         env:
           M11_FLOOR_CONTRAST: ${{ matrix.floor }}
@@ -40,16 +41,17 @@ jobs:
           git rev-parse HEAD > evidence/source-revision.txt
           python3 benchmark/waffle_floor_contrast.py wrap benchmark/run_flow.sh "$RUNNER_TEMP/capture.sh"
           bash -n "$RUNNER_TEMP/capture.sh"
-          bash "$RUNNER_TEMP/capture.sh" upstream/turtlebot3 output office lower_loop 73
-          python3 benchmark/capture_provenance.py --root output --robot turtlebot3 --world office --route lower_loop --seed 73 --profile downward_camera
+          bash "$RUNNER_TEMP/capture.sh" upstream/turtlebot3 output office lower_loop 89
+          python3 benchmark/capture_provenance.py --root output --robot turtlebot3 --world office --route lower_loop --seed 89 --profile downward_camera
           status=0
           python3 benchmark/export_flow.py --bag output/sensors --output output/raw.csv > evidence/export.log 2>&1 || status=$?
           if (( status )); then
             cat evidence/export.log
-            test "$M11_FLOOR_CONTRAST" = weak
+            test "$M11_FLOOR_CONTRAST" != stock
             tail -n 1 evidence/export.log | grep -Fx 'RuntimeError: insufficient actual flow observations'
           fi
           python3 benchmark/waffle_admission.py output "$M11_FLOOR_CONTRAST" > evidence/admission.json
+          python3 benchmark/waffle_startup_holdout.py output > evidence/startup.json
           bash -n benchmark/run_flow.sh
           sha256sum output/sensors/*.mcap > evidence/native-sensors.sha256
           cp output/{world.sdf,route-result.json,truth.jsonl,texture-transform.json,raw.csv,raw_without_flow.json,raw.flow.json,raw.flow.jsonl,capture-provenance.json} evidence/
@@ -57,7 +59,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: waffle-admission-${{ matrix.floor }}
+          name: waffle-startup-89-${{ matrix.floor }}
           if-no-files-found: warn
           path: |
             evidence/

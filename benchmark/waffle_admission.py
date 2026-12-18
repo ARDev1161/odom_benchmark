@@ -52,7 +52,7 @@ def verify(source, pairs):
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('root',type=Path)
-    ap.add_argument('arm',choices=['stock','weak'])
+    ap.add_argument('arm',choices=['stock','weak','medium'])
     args=ap.parse_args()
     root=args.root
     with (root/'raw.csv').open() as raw, (root/'raw.flow.jsonl').open() as pairs:
