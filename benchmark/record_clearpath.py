@@ -44,8 +44,13 @@ def main():
     if lateral_sign not in (-1,1) or (lateral_sign==-1 and (a.robot!="ridgeback" or a.route_mode)):
         raise ValueError("lateral sign only for short Ridgeback simulation")
     longitudinal=os.environ.get("M11_JACKAL_LONGITUDINAL_PROFILE", "")
+    turning_stop=os.environ.get("M11_JACKAL_TURN_STOP_HOLDOUT", "0")=="1"
+    if turning_stop and longitudinal not in ("flat", "downhill"):
+        raise ValueError("turn-stop requires a known simulation fixture")
     if longitudinal:
         from jackal_longitudinal_course import ARMS, DURATION, SEED, approach
+        if turning_stop:
+            from jackal_turn_stop import DURATION, SEED, command
         if longitudinal not in ARMS or a.robot!="jackal" or a.route_mode or a.seed!=SEED:
             raise ValueError("invalid longitudinal simulation profile")
         a.seconds=DURATION
@@ -102,7 +107,9 @@ def main():
                 continue
             elapsed=(state["clock"]-state["start"])/NS
             cmd=TwistStamped();cmd.header.stamp.sec=state["clock"]//NS;cmd.header.stamp.nanosec=state["clock"]%NS
-            if longitudinal:
+            if turning_stop:
+                cmd.twist.linear.x,cmd.twist.angular.z=command(elapsed)
+            elif longitudinal:
                 cmd.twist.linear.x=approach(elapsed)
             elif elapsed<a.seconds-1:
                 if a.robot=="ridgeback":cmd.twist.linear.y=.15*lateral_sign
@@ -132,6 +139,8 @@ def main():
             report["pass"]=end and len(motion)>20 and traveled>35 and wheels>=4 and bool(counts) and min(counts.values())>=5
         if longitudinal:
             report["longitudinal_course"]=longitudinal
+        if turning_stop:
+            report["turn_stop_holdout"]=True
         report["file_sha256"]={}
         for f in sorted(a.output.rglob("*")):
             if f.is_file() and (f.suffix in (".mcap",".jsonl") or f.name=="metadata.yaml"):

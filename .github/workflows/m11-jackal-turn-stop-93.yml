@@ -1,0 +1,79 @@
+name: M11 Jackal turn versus stop on flat and downhill
+on:
+  push:
+    branches: [test/m11-jackal-turn-stop-93]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [flat, downhill]
+    env:
+      ROBOT: jackal
+      SEED: '93'
+      M11_JACKAL_TURN_STOP_HOLDOUT: '1'
+      M11_CAPTURE_STATIC_MOUNTS: '1'
+      M11_JACKAL_LONGITUDINAL_PROFILE: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the frozen profile and approach geometry
+        run: python3 -m unittest discover -s benchmark -p test_jackal*.py -v
+      - name: Install Jazzy simulator on the selected mirror
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          mkdir -p capture
+          bash benchmark/select_ubuntu_mirror.sh | tee capture/ubuntu-mirror.log
+          bash benchmark/setup_jazzy_pinned.sh
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ros-jazzy-ros-base ros-jazzy-ros2run ros-jazzy-clearpath-simulator ros-jazzy-ros-gz ros-jazzy-rosbag2-py ros-jazzy-rosbag2-storage-mcap libgl1-mesa-dri libegl-mesa0 ros-jazzy-tf2-ros ros-jazzy-ament-cmake libeigen3-dev python3-yaml 2>&1 | tee capture/apt-install.log
+          dpkg-query -W 'ros-jazzy-*' > capture/ros-package-versions.tsv
+      - name: Acquire independent simulated sensor streams and validate actual motion
+        run: |
+          set -e -o pipefail
+          source /opt/ros/jazzy/setup.bash
+          bash benchmark/run_clearpath.sh "$ROBOT" calibration_arena capture/recording '' "$SEED"
+          python3 benchmark/jackal_turn_stop.py capture/recording "$M11_JACKAL_LONGITUDINAL_PROFILE" | tee capture/acceptance.json
+          python3 benchmark/audit_clearpath_mounts.py --recording capture/recording --robot "$ROBOT" --output capture/mount-audit
+          git rev-parse HEAD > capture/commit.txt
+          (cd capture && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jackal-turn-stop93-${{ matrix.arm }}-capture
+          path: capture/
+          compression-level: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/rf2o_laser_odometry
+          ref: 997c5ea54d1db0e815a84177fba25f05e8502319
+          path: upstream/rf2o
+          persist-credentials: false
+      - name: Build pinned RF2O and export measured sensor events
+        run: |
+          set -e -o pipefail
+          source /opt/ros/jazzy/setup.bash
+          cmake -S rf2o_survey -B build-rf2o -DCMAKE_BUILD_TYPE=Release -DRF2O_SOURCE="$PWD/upstream/rf2o"
+          cmake --build build-rf2o -j2
+          mkdir -p result/pairs result/events
+          python3 benchmark/export_clearpath_scans.py --recording capture/recording --robot "$ROBOT" --output scans --min-period-ms 50
+          for scan in scans/*.txt; do
+            f="$(basename "$scan" .txt)"
+            build-rf2o/rf2o_pair_survey "$scan" "result/pairs/$f-sensor-pairs.csv" > "result/pairs/$f-rf2o.log" 2>&1
+          done
+          python3 benchmark/clearpath_rf2o_pairs.py produce --scans scans --output result/pairs
+          python3 benchmark/clearpath_replay_events.py --recording capture/recording --scans scans --pairs result/pairs --robot "$ROBOT" --output result/events
+          cp scans/scan-sources.json capture/{acceptance.json,commit.txt} result/
+          git -C upstream/rf2o rev-parse HEAD > result/rf2o-revision.txt
+          (cd result && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jackal-turn-stop93-${{ matrix.arm }}-events
+          path: result/
+          if-no-files-found: error

@@ -6,9 +6,14 @@ out="$(realpath -m "${3:?output}")"
 route="${4:-}"; seed="${5:-0}"
 longitudinal="${M11_JACKAL_LONGITUDINAL_PROFILE:-}"
 spawn_z=0.15
+longitudinal_seed=87
+if [[ "${M11_JACKAL_TURN_STOP_HOLDOUT:-0}" == 1 ]]; then
+  [[ "$longitudinal" == flat || "$longitudinal" == downhill ]]
+  longitudinal_seed="$(PYTHONPATH=benchmark python3 -c 'from jackal_turn_stop import SEED; print(SEED)')"
+fi
 if [[ -n "$longitudinal" ]]; then
   [[ "$robot" == jackal && "$world" == calibration_arena && -z "$route" &&
-      "$seed" == 87 && ( "$longitudinal" == flat || "$longitudinal" == incline || "$longitudinal" == downhill ) ]]
+      "$seed" == "$longitudinal_seed" && ( "$longitudinal" == flat || "$longitudinal" == incline || "$longitudinal" == downhill ) ]]
   spawn_z="$(PYTHONPATH=benchmark python3 -c 'import sys; from jackal_longitudinal_course import spawn_z; print(spawn_z(sys.argv[1]))' "$longitudinal")"
 fi
 mkdir -p "$out/setup"
